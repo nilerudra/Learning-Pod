@@ -108,15 +108,43 @@ body {
 
 /* ✅ Content Area */
 .content {
-  margin-left: 50px;
-  margin-top: 50px;
+  margin: var(--shell-top) 0 var(--shell-bottom) var(--shell-left);
   flex-grow: 1;
-  transition: margin-left 0.3s ease, background 0.3s ease;
   padding: 20px;
 }
 
-.sidebar.expanded ~ .content {
-  margin-left: 200px;
+/* Space taken by the app's own bars: top bar and bottom tabs on phones and
+   tablets, a sidebar from 1024px. Pages use these to stay clear of them. */
+:root {
+  --shell-top: 3.5rem;
+  --shell-bottom: calc(3.75rem + env(safe-area-inset-bottom));
+  --shell-left: 0px;
+}
+@media (min-width: 64rem) {
+  :root {
+    --shell-top: 0px;
+    --shell-bottom: 0px;
+    --shell-left: 14rem;
+  }
+}
+/* An open pod chat on a phone needs the room, and has its own back button */
+@media (max-width: 47.99rem) {
+  body:has([data-chat-open]) {
+    --shell-bottom: 0px;
+  }
+  body:has([data-chat-open]) .app-tabs {
+    display: none;
+  }
+}
+
+/* A normal page, at least as tall as the space between the bars */
+.app-page {
+  min-height: calc(100dvh - var(--shell-top) - var(--shell-bottom));
+}
+/* A page that fills that space exactly and scrolls inside itself */
+.app-fill {
+  position: fixed;
+  inset: var(--shell-top) 0 var(--shell-bottom) var(--shell-left);
 }
 
 /* ✅ Card Example (Optional) */

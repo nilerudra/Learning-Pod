@@ -1,107 +1,84 @@
-import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import "./ResourceList.css";
-import { FaFolder } from "react-icons/fa";
+import { ExternalLink, FileText, Folder } from "lucide-react";
 import { apiGeneral } from "../../utils/urls";
+import { LoadError, Loading } from "../dashboard/States";
 
 const ResourceList = ({ podId }) => {
-  const [resources, setResources] = useState({});
-  const [filteredResources, setFilteredResources] = useState({});
-  const [searchQuery, setSearchQuery] = useState(""); // Search query state
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [files, setFiles] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [search, setSearch] = useState("");
 
-  console.log("pod", podId);
-
-  useEffect(() => {
-    const fetchResources = async () => {
-      try {
-        const response = await axios.get(`${apiGeneral.getResources}${podId}`);
-        let resources = response.data.resources || [];
-
-        // Group resources by folder name
-        const groupedResources = resources.reduce((acc, resource) => {
-          if (!acc[resource.folder_name]) {
-            acc[resource.folder_name] = [];
-          }
-          acc[resource.folder_name].push(resource);
-          return acc;
-        }, {});
-
-        setResources(groupedResources);
-        setFilteredResources(groupedResources); // Initially, show all folders
-      } catch (error) {
-        setError("Error fetching resources");
-        console.error("Error fetching resources:", error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    if (podId) {
-      fetchResources();
+  const load = useCallback(async () => {
+    setFailed(false);
+    try {
+      const { data } = await axios.get(`${apiGeneral.getResources}${podId}`);
+      setFiles(data.resources ?? []);
+    } catch (error) {
+      console.error("Error fetching resources:", error);
+      setFailed(true);
     }
   }, [podId]);
 
-  // Filter resources based on search query
   useEffect(() => {
-    if (searchQuery.trim() === "") {
-      setFilteredResources(resources); // If no query, show all folders
-    } else {
-      const queryLowerCase = searchQuery.toLowerCase();
+    load();
+  }, [load]);
 
-      // Filter resources based on their resource_name
-      const filtered = Object.keys(resources).reduce((acc, folderName) => {
-        const matchingResources = resources[folderName].filter((resource) =>
-          resource.resource_name.toLowerCase().includes(queryLowerCase)
-        );
+  if (failed) return <LoadError what="the files" onRetry={load} />;
+  if (!files) return <Loading label="Loading files" className="h-48" />;
+  if (files.length === 0) {
+    return (
+      <div className="rounded-xl bg-[var(--mint)] p-6">
+        <p className="lp-display text-xl font-bold">No files yet</p>
+        <p className="mt-1 text-[var(--muted)]">Add the first one for your pod.</p>
+      </div>
+    );
+  }
 
-        // If folder contains matching resources, include it in the filtered results
-        if (matchingResources.length > 0) {
-          acc[folderName] = matchingResources;
-        }
-
-        return acc;
-      }, {});
-
-      setFilteredResources(filtered);
-    }
-  }, [searchQuery, resources]);
-
-  if (loading) return <p>Loading resources...</p>;
-  if (error) return <p>{error}</p>;
+  const query = search.trim().toLowerCase();
+  const folders = new Map();
+  for (const file of files) {
+    const folder = file.folder_name?.trim() || "Other";
+    if (!`${file.resource_name} ${folder}`.toLowerCase().includes(query)) continue;
+    folders.set(folder, [...(folders.get(folder) ?? []), file]);
+  }
 
   return (
-    <div>
-      <div className="search-bar">
-        <input
-          type="text"
-          placeholder="Search resources..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="search-input"
-        />
-      </div>
-
-      <div className="resource-grid">
-        {Object.keys(filteredResources).length > 0 ? (
-          Object.keys(filteredResources).map((folderName) => (
-            <div className="folder-item" key={folderName}>
-              <Link
-                to={`/folder/${folderName}`}
-                state={{ podId }} // Pass podId as state
-                className="folder-link"
-              >
-                <FaFolder className="folder-icon" size={50} />
-                <h3 className="folder-name">{folderName}</h3>
-              </Link>
-            </div>
-          ))
-        ) : (
-          <p>No resources found.</p>
-        )}
-      </div>
+    <div className="min-w-0">
+      <input
+        type="search"
+        aria-label="Search files"
+        placeholder="Search files"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        className="lp-input"
+      />
+      {folders.size === 0 && (
+        <p className="mt-5 text-[var(--muted)]">No files match “{search.trim()}”.</p>
+      )}
+      {[...folders].map(([folder, items]) => (
+        <section key={folder} className="mt-6">
+          <h2 className="flex items-center gap-2 text-lg font-bold [overflow-wrap:anywhere]">
+            <Folder size={20} className="shrink-0 text-[var(--violet)]" aria-hidden="true" /> {folder}
+          </h2>
+          <ul className="mt-2 divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] bg-white">
+            {items.map((file) => (
+              <li key={file._id}>
+                <a
+                  href={file.resource_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-3 px-4 py-3.5 font-medium hover:text-[var(--violet)]"
+                >
+                  <FileText size={20} className="shrink-0 text-[var(--muted)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.resource_name}</span>
+                  <ExternalLink size={17} className="shrink-0 text-[var(--muted)]" aria-label="Opens in a new tab" />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
     </div>
   );
 };

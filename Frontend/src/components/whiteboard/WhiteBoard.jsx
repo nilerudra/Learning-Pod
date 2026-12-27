@@ -1,967 +1,515 @@
-// Whiteboard.jsx
-import React, { useRef, useState, useEffect, useCallback } from "react";
-import { v4 as uuidv4 } from "uuid";
-import { Rnd } from "react-rnd";
-import { motion } from "framer-motion";
-import { Save, Download, RotateCcw, RotateCw, Trash2, Eye } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { Navigate } from "react-router-dom";
+import { v4 as uuid } from "uuid";
+import {
+  Download,
+  Eraser,
+  Hand,
+  LayoutGrid,
+  Pencil,
+  Redo2,
+  StickyNote,
+  Trash2,
+  Type,
+  Undo2,
+} from "lucide-react";
+import { deleteBoard, drawInk, drawStroke, extent, loadBoards, saveBoard, toCanvas } from "./board";
+import BoardItem from "./BoardItem";
+import BoardList from "./BoardList";
+import "../ui.css";
 
-/**
- * Whiteboard component — feature-rich single-file implementation.
- *
- * Requirements:
- *  - Tailwind CSS
- *  - socket.io-client
- *  - axios
- *  - uuid
- *  - framer-motion
- *  - react-rnd
- *
- * Props (optional):
- *  - userId (string) - current user id for backend
- *  - socketUrl (string) - URL for socket.io server
- *  - api (object) - optional backend endpoints: { saveUrl, loadUrl, listUrl }
- *
- * Notes:
- *  - Backend integration points are clearly marked. If you don't have a backend,
- *    component will still function with localStorage-based saving.
- */
+const TOOLS = [
+  ["pen", Pencil, "Pen", "b"],
+  ["eraser", Eraser, "Eraser", "e"],
+  ["text", Type, "Text", "t"],
+  ["note", StickyNote, "Note", "n"],
+  ["move", Hand, "Move", "v"],
+];
 
-export default function Whiteboard() {
-  // Canvas refs + states
+const INKS = [
+  ["#15322c", "Black"],
+  ["#6540e8", "Violet"],
+  ["#1c78d4", "Blue"],
+  ["#12a06b", "Green"],
+  ["#e0482a", "Red"],
+  ["#f0a500", "Orange"],
+];
+
+const PAPERS = [
+  ["#ffe58a", "Yellow"],
+  ["#ffd0c2", "Pink"],
+  ["#d8ccff", "Violet"],
+  ["#c3e0ff", "Blue"],
+  ["#bdebd1", "Green"],
+];
+
+// Name, line width, text size
+const SIZES = [
+  ["Small", 3, 18],
+  ["Medium", 6, 26],
+  ["Large", 14, 40],
+];
+
+const HISTORY = 100;
+const blank = () => ({ id: uuid(), name: "", items: [] });
+
+function reducer(state, action) {
+  const { items, past } = state;
+  switch (action.type) {
+    case "open":
+      return { items: action.items, past: [], future: [] };
+    // A change that can be undone
+    case "commit":
+      return { items: action.change(items), past: [...past, items].slice(-HISTORY), future: [] };
+    // Typing: shown at once, made undoable by "checkpoint" when the box loses focus
+    case "live":
+      return { ...state, items: action.change(items), future: [] };
+    case "checkpoint":
+      return { ...state, past: [...past, action.items].slice(-HISTORY) };
+    // An empty text box disappears, along with the undo step that added it
+    case "drop": {
+      const isNew = !past.at(-1)?.some(({ id }) => id === action.id);
+      return {
+        ...state,
+        items: items.filter(({ id }) => id !== action.id),
+        past: isNew ? past.slice(0, -1) : past,
+      };
+    }
+    case "undo":
+      if (!past.length) return state;
+      return { items: past.at(-1), past: past.slice(0, -1), future: [items, ...state.future] };
+    case "redo": {
+      const [next, ...future] = state.future;
+      return next ? { items: next, past: [...past, items], future } : state;
+    }
+    default:
+      return state;
+  }
+}
+
+const Board = () => {
+  const [first] = useState(() => loadBoards()[0] ?? blank());
+  const [boardId, setBoardId] = useState(first.id);
+  const [name, setName] = useState(first.name);
+  const [{ items, past, future }, dispatch] = useReducer(reducer, {
+    items: first.items,
+    past: [],
+    future: [],
+  });
+
+  const [tool, setTool] = useState("pen");
+  const [ink, setInk] = useState(INKS[0][0]);
+  const [paper, setPaper] = useState(PAPERS[0][0]);
+  const [size, setSize] = useState(1);
+  const [newId, setNewId] = useState(null); // the box to put the cursor in
+  const [boards, setBoards] = useState(null); // filled while the list is open
+  const [full, setFull] = useState(false);
+  const [view, setView] = useState({ width: 0, height: 0, scale: 1 });
+
+  const areaRef = useRef(null);
   const canvasRef = useRef(null);
-  const containerRef = useRef(null);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [tool, setTool] = useState("pencil"); // pencil, eraser, text, sticky
-  const [color, setColor] = useState("#fff");
-  const [brushSize, setBrushSize] = useState(4);
-  const [fontSize, setFontSize] = useState(20);
+  const stroke = useRef(null); // the line being drawn
+  const beforeTyping = useRef(null);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
-  // Sticky notes & text
-  const [stickies, setStickies] = useState([]); // { id, x, y, width, height, text, color, z }
-  const [isAddingSticky, setIsAddingSticky] = useState(false);
-  const [newStickyPos, setNewStickyPos] = useState({ x: 100, y: 100 });
+  // ---- Fit the board to the space, shrinking it if something would be cut off ----
+  const fit = useCallback(() => {
+    const { clientWidth: width, clientHeight: height } = areaRef.current;
+    const used = extent(itemsRef.current);
+    const scale = Math.min(1, width / (used.width || 1), height / (used.height || 1));
+    setView({ width, height, scale });
+  }, []);
 
-  const [textOverlay, setTextOverlay] = useState(null); // { x,y, value, id }
+  useLayoutEffect(() => {
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(areaRef.current);
+    return () => observer.disconnect();
+  }, [fit, boardId]);
 
-  // Undo/redo stacks store snapshots + sticky state
-  const [history, setHistory] = useState([]);
-  const [redoStack, setRedoStack] = useState([]);
-
-  // Saved files
-  const [savedFiles, setSavedFiles] = useState([]);
-  const [showSaveModal, setShowSaveModal] = useState(false);
-  const [fileName, setFileName] = useState("pathwayx-whiteboard");
-
-  // UI
-  const [showSavedSidebar, setShowSavedSidebar] = useState(false);
-
-  // Collaboration throttle
-  const drawThrottleRef = useRef(null);
-
-  // Colors
-  const colors = [
-    "#fff",
-    "#FF5252",
-    "#4CAF50",
-    "#2196F3",
-    "#FFC107",
-    "#9C27B0",
-    "#607D8B",
-  ];
-
-  // ---------- Setup canvas and socket ----------
-  useEffect(() => {
+  const redraw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(view.width * ratio);
+    canvas.height = Math.round(view.height * ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(ratio * view.scale, ratio * view.scale);
+    drawInk(ctx, items, fit); // fitting again also redraws once an old image has loaded
+    if (stroke.current) drawStroke(ctx, stroke.current);
+  }, [items, view, fit]);
 
-    const resize = () => {
-      // preserve drawing by copying current image
-      const tmp = document.createElement("canvas");
-      tmp.width = canvas.width;
-      tmp.height = canvas.height;
-      tmp.getContext("2d").drawImage(canvas, 0, 0);
+  useLayoutEffect(redraw, [redraw]);
 
-      const parent = containerRef.current;
-      canvas.width = parent.clientWidth;
-      canvas.height = parent.clientHeight;
+  // ---- Save by itself, shortly after each change ----
+  const saved = useRef({ id: first.id, items: first.items, name: first.name });
+  const latest = useRef(null);
+  latest.current = { id: boardId, name, items };
 
-      const ctx = canvas.getContext("2d");
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.lineWidth = brushSize;
-      ctx.strokeStyle = color;
-
-      // draw back previous
-      ctx.drawImage(
-        tmp,
-        0,
-        0,
-        tmp.width,
-        tmp.height,
-        0,
-        0,
-        canvas.width,
-        canvas.height
-      );
-    };
-
-    resize();
-    window.addEventListener("resize", resize);
-
-    // load saved files from localStorage
-    const local = localStorage.getItem("pathwayxSavedFiles");
-    if (local) setSavedFiles(JSON.parse(local));
-
-    return () => window.removeEventListener("resize", resize);
-  }, []); // run once
+  const save = useCallback(() => {
+    const board = latest.current;
+    const last = saved.current;
+    if (board.id === last.id && board.items === last.items && board.name === last.name) return;
+    try {
+      saveBoard({ ...board, name: board.name.trim() });
+      saved.current = board;
+      setFull(false);
+    } catch (error) {
+      console.error("Error saving board:", error);
+      setFull(true);
+    }
+  }, []);
 
   useEffect(() => {
-    const c = canvasRef.current;
-    if (!c) return;
-    const ctx = c.getContext("2d");
-    ctx.lineWidth = brushSize;
-    ctx.strokeStyle = tool === "eraser" ? "#ffffff" : color;
-    ctx.globalCompositeOperation =
-      tool === "eraser" ? "destination-out" : "source-over";
-    if (tool === "text") {
-      ctx.font = `${fontSize}px sans-serif`;
-      ctx.fillStyle = color;
-    }
-  }, [brushSize, color, tool, fontSize]);
+    const timer = setTimeout(save, 400);
+    return () => clearTimeout(timer);
+  }, [items, name, save]);
 
-  // ---------- Drawing logic ----------
-  const saveCanvasSnapshot = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    try {
-      const data = canvas.toDataURL();
-      setHistory((h) => [
-        ...h,
-        { img: data, stickies: JSON.parse(JSON.stringify(stickies)) },
-      ]);
-      setRedoStack([]);
-    } catch (err) {
-      console.warn("snapshot failed", err);
-    }
-  }, [stickies]);
-
-  const getCanvasContext = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    return canvas.getContext("2d");
-  };
-
-  const toCanvasCoords = (clientX, clientY) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-    return { x, y };
-  };
-
-  // store active path for broadcasting
-  const activePathRef = useRef(null);
-
-  const handleMouseDown = (e) => {
-    if (tool === "sticky") {
-      // start sticky creation at pointer
-      const { x, y } = toCanvasCoords(e.clientX, e.clientY);
-      setNewStickyPos({ x, y });
-      setIsAddingSticky(true);
-      return;
-    }
-    if (tool === "text") {
-      const { x, y } = toCanvasCoords(e.clientX, e.clientY);
-      const id = uuidv4();
-      setTextOverlay({ x, y, value: "", id });
-      return;
-    }
-
-    const { x, y } = toCanvasCoords(e.clientX, e.clientY);
-    const ctx = getCanvasContext();
-    if (!ctx) return;
-
-    // Begin path
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    setIsDrawing(true);
-    saveCanvasSnapshot();
-
-    // remote begin
-    activePathRef.current = {
-      id: uuidv4(),
-      points: [{ x, y }],
-      color,
-      size: brushSize,
-      tool,
-    };
-    if (socket && socket.connected)
-      socket.emit("draw", { action: "begin", path: activePathRef.current });
-  };
-
-  const handleMouseMove = (e) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = getCanvasContext();
-    if (!ctx) return;
-    const { x, y } = toCanvasCoords(e.clientX, e.clientY);
-
-    // drawing
-    if (isDrawing && tool !== "text" && tool !== "sticky") {
-      ctx.lineTo(x, y);
-      ctx.stroke();
-
-      // accumulate for remote broadcast, but throttle
-      if (activePathRef.current) {
-        activePathRef.current.points.push({ x, y });
-        if (!drawThrottleRef.current) {
-          drawThrottleRef.current = setTimeout(() => {
-            clearTimeout(drawThrottleRef.current);
-            drawThrottleRef.current = null;
-          }, 40);
-        }
-      }
-    }
-  };
-
-  const handleMouseUp = () => {
-    if (isDrawing && tool !== "text" && tool !== "sticky") {
-      const ctx = getCanvasContext();
-      if (ctx) ctx.closePath();
-      setIsDrawing(false);
-
-      activePathRef.current = null;
-    }
-  };
-
-  // Remote draw handler: apply a path from others
-  const handleRemoteDraw = (payload) => {
-    try {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = getCanvasContext();
-      if (!ctx) return;
-      const { action, path } = payload; // path has points[], color, size, tool
-      if (!path || !path.points || path.points.length === 0) return;
-
-      ctx.save();
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.lineWidth = path.size || 4;
-      ctx.strokeStyle =
-        path.tool === "eraser" ? "#ffffff" : path.color || "#111";
-      ctx.globalCompositeOperation =
-        path.tool === "eraser" ? "destination-out" : "source-over";
-
-      ctx.beginPath();
-      ctx.moveTo(path.points[0].x, path.points[0].y);
-      for (let i = 1; i < path.points.length; i++) {
-        ctx.lineTo(path.points[i].x, path.points[i].y);
-      }
-      ctx.stroke();
-      ctx.closePath();
-      ctx.restore();
-    } catch (err) {
-      console.warn("remote draw error", err);
-    }
-  };
-
-  // ---------- Sticky handling & remote ----------
-  const addSticky = (sticky) => {
-    setStickies((s) => {
-      const next = [...s, sticky];
-      // broadcast
-
-      return next;
-    });
-  };
-
-  const updateSticky = (sticky) => {
-    setStickies((s) => {
-      const next = s.map((st) =>
-        st.id === sticky.id ? { ...st, ...sticky } : st
-      );
-
-      return next;
-    });
-  };
-
-  const deleteSticky = (id) => {
-    setStickies((s) => {
-      const next = s.filter((st) => st.id !== id);
-
-      return next;
-    });
-  };
-
-  const handleRemoteSticky = (payload) => {
-    const { action } = payload;
-    if (action === "add") {
-      const { sticky } = payload;
-      setStickies((s) =>
-        s.some((x) => x.id === sticky.id) ? s : [...s, sticky]
-      );
-    } else if (action === "update") {
-      const { sticky } = payload;
-      setStickies((s) =>
-        s.map((st) => (st.id === sticky.id ? { ...st, ...sticky } : st))
-      );
-    } else if (action === "delete") {
-      const { stickyId } = payload;
-      setStickies((s) => s.filter((st) => st.id !== stickyId));
-    }
-  };
-
-  // Text overlay submit
-  const submitTextOverlay = () => {
-    if (!textOverlay) return;
-    const { x, y, value, id } = textOverlay;
-    if (!value || value.trim() === "") {
-      setTextOverlay(null);
-      return;
-    }
-    const ctx = getCanvasContext();
-    if (!ctx) return;
-    saveCanvasSnapshot();
-    ctx.font = `${fontSize}px sans-serif`;
-    ctx.fillStyle = color;
-    ctx.fillText(value, x, y);
-
-    // broadcast
-
-    setTextOverlay(null);
-  };
-
-  const handleRemoteText = (payload) => {
-    // payload: { id, x, y, value, color, fontSize }
-    try {
-      const { x, y, value, color: c, fontSize: fs } = payload;
-      const ctx = getCanvasContext();
-      if (!ctx) return;
-      ctx.font = `${fs || 20}px sans-serif`;
-      ctx.fillStyle = c || "#111";
-      ctx.fillText(value, x, y);
-    } catch (err) {
-      console.warn("remote text draw failed", err);
-    }
-  };
-
-  // ---------- Undo / Redo ----------
-  const undo = () => {
-    if (history.length === 0) return;
-    const canvas = canvasRef.current;
-    const ctx = getCanvasContext();
-    if (!canvas || !ctx) return;
-    const last = history[history.length - 1];
-    const remaining = history.slice(0, history.length - 1);
-    setHistory(remaining);
-    setRedoStack((r) => [
-      ...r,
-      {
-        img: canvas.toDataURL(),
-        stickies: JSON.parse(JSON.stringify(stickies)),
-      },
-    ]);
-
-    const img = new Image();
-    img.onload = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      // restore sticky state snapshot if included
-      if (last.stickies) setStickies(last.stickies);
-    };
-    img.src = last.img;
-  };
-
-  const redo = () => {
-    if (redoStack.length === 0) return;
-    const next = redoStack[redoStack.length - 1];
-    setRedoStack((r) => r.slice(0, r.length - 1));
-    setHistory((h) => [
-      ...h,
-      {
-        img: canvasRef.current.toDataURL(),
-        stickies: JSON.parse(JSON.stringify(stickies)),
-      },
-    ]);
-
-    const ctx = getCanvasContext();
-    if (!ctx) return;
-    const img = new Image();
-    img.onload = () => {
-      ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-      ctx.drawImage(img, 0, 0);
-      if (next.stickies) setStickies(next.stickies);
-    };
-    img.src = next.img;
-  };
-
-  // ---------- Save / Download ----------
-  const downloadCombinedImage = (name) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const temp = document.createElement("canvas");
-    temp.width = canvas.width;
-    temp.height = canvas.height;
-    const tctx = temp.getContext("2d");
-    tctx.drawImage(canvas, 0, 0);
-
-    // draw stickies on temp
-    stickies.forEach((s) => {
-      tctx.fillStyle = s.color || "#FFEB3B";
-      tctx.fillRect(s.x, s.y, s.width, s.height);
-      tctx.strokeStyle = "#00000033";
-      tctx.strokeRect(s.x, s.y, s.width, s.height);
-      tctx.fillStyle = "#000";
-      tctx.font = "14px sans-serif";
-      // simple wrap
-      const words = s.text.split(" ");
-      let line = "";
-      let y = s.y + 20;
-      for (let i = 0; i < words.length; i++) {
-        const testLine = line + words[i] + " ";
-        const m = tctx.measureText(testLine).width;
-        if (m > s.width - 20 && i > 0) {
-          tctx.fillText(line, s.x + 10, y);
-          line = words[i] + " ";
-          y += 18;
-        } else {
-          line = testLine;
-        }
-      }
-      tctx.fillText(line, s.x + 10, y);
-    });
-
-    const url = temp.toDataURL("image/png");
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${name || fileName}.png`;
-    a.click();
-  };
-
-  const confirmSave = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const temp = document.createElement("canvas");
-    temp.width = canvas.width;
-    temp.height = canvas.height;
-    const tctx = temp.getContext("2d");
-    tctx.drawImage(canvas, 0, 0);
-
-    // draw stickies
-    stickies.forEach((s) => {
-      tctx.fillStyle = s.color || "#FFEB3B";
-      tctx.fillRect(s.x, s.y, s.width, s.height);
-      tctx.strokeStyle = "#00000033";
-      tctx.strokeRect(s.x, s.y, s.width, s.height);
-      tctx.fillStyle = "#000";
-      tctx.font = "14px sans-serif";
-      const words = s.text.split(" ");
-      let line = "";
-      let y = s.y + 20;
-      for (let i = 0; i < words.length; i++) {
-        const testLine = line + words[i] + " ";
-        const m = tctx.measureText(testLine).width;
-        if (m > s.width - 20 && i > 0) {
-          tctx.fillText(line, s.x + 10, y);
-          line = words[i] + " ";
-          y += 18;
-        } else {
-          line = testLine;
-        }
-      }
-      tctx.fillText(line, s.x + 10, y);
-    });
-
-    const dataURL = temp.toDataURL("image/png");
-    const newFile = {
-      id: Date.now(),
-      name: fileName.trim() || "pathwayx-whiteboard",
-      dataURL,
-      date: new Date().toLocaleString(),
-    };
-
-    // update localStorage
-    const next = [...savedFiles, newFile];
-    setSavedFiles(next);
-    localStorage.setItem("pathwayxSavedFiles", JSON.stringify(next));
-
-    setShowSaveModal(false);
-    setFileName("pathwayx-whiteboard");
-    alert(`Saved "${newFile.name}"`);
-  };
-
-  const loadSavedFile = (file) => {
-    // load image onto canvas
-    const img = new Image();
-    img.onload = () => {
-      const canvas = canvasRef.current;
-      const ctx = getCanvasContext();
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      // note: stickies are flattened into image — we clear them
-      setStickies([]);
-      setHistory([]);
-      setRedoStack([]);
-    };
-    img.src = file.dataURL;
-  };
-
-  const deleteSaved = (id) => {
-    const next = savedFiles.filter((f) => f.id !== id);
-    setSavedFiles(next);
-    localStorage.setItem("pathwayxSavedFiles", JSON.stringify(next));
-    // backend delete if you have endpoint
-  };
-
-  // ---------- Shortcuts ----------
   useEffect(() => {
-    const onKey = (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        undo();
-      } else if (
-        (mod && e.key.toLowerCase() === "y") ||
-        (mod && e.shiftKey && e.key.toLowerCase() === "z")
-      ) {
-        e.preventDefault();
-        redo();
-      } else if (mod && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        setShowSaveModal(true);
-      } else if (!mod) {
-        // quick tool switches
-        if (e.key.toLowerCase() === "b") setTool("pencil");
-        if (e.key.toLowerCase() === "e") setTool("eraser");
-        if (e.key.toLowerCase() === "t") setTool("text");
-        if (e.key.toLowerCase() === "n") setTool("sticky");
+    window.addEventListener("pagehide", save);
+    return () => {
+      window.removeEventListener("pagehide", save);
+      save();
+    };
+  }, [save]);
+
+  const open = (board) => {
+    save();
+    saved.current = { id: board.id, items: board.items, name: board.name };
+    setBoardId(board.id);
+    setName(board.name);
+    dispatch({ type: "open", items: board.items });
+    setBoards(null);
+    setNewId(null);
+  };
+
+  const remove = (id) => {
+    deleteBoard(id);
+    if (id === boardId) {
+      // Start clean without saving the deleted board again
+      const board = blank();
+      saved.current = board;
+      setBoardId(board.id);
+      setName("");
+      dispatch({ type: "open", items: board.items });
+    }
+    setBoards(loadBoards());
+  };
+
+  const download = () => {
+    toCanvas(items, 2, 400, 300).toBlob((blob) => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `${name.trim() || "Untitled board"}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    });
+  };
+
+  // ---- Drawing, with a mouse, finger or pen ----
+  const pointAt = (event) => {
+    const box = canvasRef.current.getBoundingClientRect();
+    return [event.clientX - box.left, event.clientY - box.top].map((n) =>
+      Math.round(n / view.scale)
+    );
+  };
+
+  const onPointerDown = (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const [x, y] = pointAt(event);
+
+    if (tool === "pen" || tool === "eraser") {
+      document.activeElement?.blur();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      const erase = tool === "eraser";
+      stroke.current = {
+        id: uuid(),
+        type: "stroke",
+        color: ink,
+        size: SIZES[size][1] * (erase ? 4 : 1),
+        erase,
+        points: [x, y, x, y],
+      };
+      redraw();
+    } else if (tool === "text" || tool === "note") {
+      event.preventDefault(); // keeps the cursor in the new box
+      document.activeElement?.blur();
+      const note = tool === "note";
+      const width = note ? 200 : 260;
+      const right = view.width / view.scale;
+      const bottom = view.height / view.scale;
+      const item = {
+        id: uuid(),
+        type: tool,
+        x: Math.max(0, Math.min(x, right - width - 8)),
+        y: note ? Math.max(0, Math.min(y, bottom - 168)) : Math.max(36, y - 12),
+        w: width,
+        text: "",
+        ...(note ? { h: 160, color: paper } : { size: SIZES[size][2], color: ink }),
+      };
+      dispatch({ type: "commit", change: (list) => [...list, item] });
+      setNewId(item.id);
+      setTool("move");
+    }
+  };
+
+  const onPointerMove = (event) => {
+    if (!stroke.current || !event.isPrimary) return;
+    const { points } = stroke.current;
+    const [x, y] = pointAt(event);
+    if (x === points.at(-2) && y === points.at(-1)) return;
+    // Draw only the new piece; the smooth line replaces it at the end
+    const ctx = canvasRef.current.getContext("2d");
+    drawStroke(ctx, { ...stroke.current, points: [...points.slice(-2), x, y] });
+    points.push(x, y);
+  };
+
+  const onPointerUp = () => {
+    if (!stroke.current) return;
+    const done = stroke.current;
+    stroke.current = null;
+    dispatch({ type: "commit", change: (list) => [...list, done] });
+  };
+
+  const patch = (id, values) => (list) =>
+    list.map((item) => (item.id === id ? { ...item, ...values } : item));
+
+  const onItemBlur = (id) => {
+    const before = beforeTyping.current;
+    beforeTyping.current = null;
+    const now = itemsRef.current.find((item) => item.id === id);
+    if (!now) return;
+    if (now.type === "text" && !now.text.trim()) {
+      dispatch({ type: "drop", id });
+      return;
+    }
+    const old = before?.find((item) => item.id === id);
+    // A new box and its first words are one undo step
+    if (old?.text && old.text !== now.text) dispatch({ type: "checkpoint", items: before });
+  };
+
+  // ---- Keyboard shortcuts, except while typing ----
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.target.closest?.("input, textarea, dialog")) return;
+      const letter = event.key.toLowerCase();
+      if (event.ctrlKey || event.metaKey) {
+        if (letter === "z") dispatch({ type: event.shiftKey ? "redo" : "undo" });
+        else if (letter === "y") dispatch({ type: "redo" });
+        else return;
+        event.preventDefault();
+      } else if (!event.altKey) {
+        const match = TOOLS.find(([, , , shortcut]) => shortcut === letter);
+        if (match) setTool(match[0]);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, redoStack, stickies]);
+  }, []);
 
-  // ---------- Remote event helpers ----------
-  // On receiving remote text we already draw in handleRemoteText
-  // On receiving remote sticky, handled earlier
+  const iconButton =
+    "grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg hover:bg-[var(--mint)] max-sm:w-9 disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent";
+  const swatches = tool === "note" ? PAPERS : INKS;
+  const color = tool === "note" ? paper : ink;
+  const setColor = tool === "note" ? setPaper : setInk;
 
-  // ---------- UI render ----------
   return (
-    <div className="flex flex-col h-screen bg-gray-900 text-white">
-      {/* Toolbar */}
-      <div className="bg-gray-800 p-3 flex items-center justify-between border-b border-gray-700">
-        <div className="flex items-center gap-4">
-          <div className="font-semibold text-lg">PathwayX</div>
-
-          <div className="flex items-center gap-2">
-            <button
-              className={`px-3 py-1 rounded ${
-                tool === "pencil" ? "bg-blue-600" : "bg-gray-700"
-              }`}
-              onClick={() => setTool("pencil")}
-            >
-              Pencil
-            </button>
-            <button
-              className={`px-3 py-1 rounded ${
-                tool === "eraser" ? "bg-blue-600" : "bg-gray-700"
-              }`}
-              onClick={() => setTool("eraser")}
-            >
-              Eraser
-            </button>
-            <button
-              className={`px-3 py-1 rounded ${
-                tool === "text" ? "bg-blue-600" : "bg-gray-700"
-              }`}
-              onClick={() => setTool("text")}
-            >
-              Text
-            </button>
-            <button
-              className={`px-3 py-1 rounded ${
-                tool === "sticky" ? "bg-blue-600" : "bg-gray-700"
-              }`}
-              onClick={() => setTool("sticky")}
-            >
-              Sticky
-            </button>
-          </div>
-
-          {/* Brush / Color */}
-          <div className="flex items-center gap-3 ml-4">
-            {(tool === "pencil" || tool === "eraser") && (
-              <>
-                <label className="text-sm">Size</label>
-                <input
-                  type="range"
-                  min="1"
-                  max="50"
-                  value={brushSize}
-                  onChange={(e) => setBrushSize(parseInt(e.target.value))}
-                  className="w-28"
-                />
-                <div className="flex items-center gap-1">
-                  {colors.map((c) => (
-                    <button
-                      aria-label={`color-${c}`}
-                      key={c}
-                      onClick={() => setColor(c)}
-                      className={`w-6 h-6 rounded-full border ${
-                        color === c ? "ring-2 ring-white" : ""
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-              </>
-            )}
-
-            {tool === "text" && (
-              <div className="flex items-center gap-2">
-                <label className="text-sm">Font</label>
-                <input
-                  type="range"
-                  min="12"
-                  max="72"
-                  value={fontSize}
-                  onChange={(e) => setFontSize(parseInt(e.target.value))}
-                  className="w-24"
-                />
-                <div className="text-sm">{fontSize}px</div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="ui app-fill flex flex-col bg-white">
+      <div className="flex items-center gap-1 border-b border-[var(--line)] px-2 py-1.5 sm:px-4">
+        <h1 className="sr-only">Whiteboard</h1>
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          aria-label="Board name"
+          placeholder="Untitled board"
+          className="lp-display min-h-11 w-full min-w-0 max-w-sm rounded-lg px-2 text-lg font-bold placeholder:text-[var(--muted)] hover:bg-[var(--mint)]"
+        />
+        <div className="ml-auto flex shrink-0 gap-1 sm:gap-2">
           <button
-            title="Undo (Ctrl+Z)"
-            onClick={undo}
-            className="p-2 rounded bg-gray-700 hover:bg-gray-600"
+            type="button"
+            onClick={() => {
+              save();
+              setBoards(loadBoards());
+            }}
+            aria-label="My boards"
+            title="My boards"
+            className="flex h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-2 font-semibold hover:bg-[var(--mint)]"
           >
-            <RotateCcw size={16} />
+            <LayoutGrid size={20} aria-hidden="true" />
+            <span className="hidden sm:inline">My boards</span>
           </button>
           <button
-            title="Redo (Ctrl+Y)"
-            onClick={redo}
-            className="p-2 rounded bg-gray-700 hover:bg-gray-600"
+            type="button"
+            onClick={download}
+            disabled={items.length === 0}
+            aria-label="Download as a picture"
+            title="Download as a picture"
+            className="flex h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-2 font-semibold hover:bg-[var(--mint)] disabled:cursor-default disabled:opacity-35"
           >
-            <RotateCw size={16} />
-          </button>
-
-          <button
-            title="Save"
-            onClick={() => setShowSaveModal(true)}
-            className="p-2 rounded bg-blue-600 hover:bg-blue-500 flex items-center gap-2"
-          >
-            <Save size={16} /> Save
-          </button>
-
-          <button
-            title="Download"
-            onClick={() => downloadCombinedImage()}
-            className="p-2 rounded bg-green-600 hover:bg-green-500 flex items-center gap-2"
-          >
-            <Download size={16} /> Download
-          </button>
-
-          <button
-            title="Saved Files"
-            onClick={() => setShowSavedSidebar((v) => !v)}
-            className="p-2 rounded bg-gray-700 hover:bg-gray-600 ml-2"
-          >
-            <Eye size={16} />
+            <Download size={20} aria-hidden="true" />
+            <span className="hidden sm:inline">Download</span>
           </button>
         </div>
       </div>
 
-      {/* Canvas + overlays */}
-      <div className="flex-1 relative" ref={containerRef}>
+      <div
+        role="toolbar"
+        aria-label="Drawing tools"
+        className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-[var(--line)] bg-[#f5faf7] px-2 py-1.5 sm:px-4"
+      >
+        <div className="flex gap-0.5">
+          {TOOLS.map(([id, Icon, label, shortcut]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTool(id)}
+              aria-pressed={tool === id}
+              aria-label={label}
+              title={`${label} (${shortcut.toUpperCase()})`}
+              className={`flex h-11 min-w-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-2.5 font-medium max-sm:w-[2.4rem] max-sm:min-w-0 max-sm:px-0 ${
+                tool === id ? "bg-[var(--violet)] text-white" : "hover:bg-[var(--mint)]"
+              }`}
+            >
+              <Icon size={20} aria-hidden="true" />
+              <span className="hidden xl:inline">{label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex max-sm:order-last">
+          {tool !== "eraser" && tool !== "move" &&
+            swatches.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setColor(value)}
+                aria-label={label}
+                aria-pressed={color === value}
+                title={label}
+                className="grid h-11 w-9 cursor-pointer place-items-center rounded-lg"
+              >
+                <span
+                  className={`h-6 w-6 rounded-full ring-offset-2 ring-offset-[#f5faf7] ${
+                    color === value ? "ring-2 ring-[var(--violet)]" : ""
+                  }`}
+                  style={{ background: value }}
+                />
+              </button>
+            ))}
+          {tool !== "note" && tool !== "move" &&
+            SIZES.map(([label], i) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => setSize(i)}
+                aria-label={label}
+                aria-pressed={size === i}
+                title={label}
+                className={`grid h-11 w-10 cursor-pointer place-items-center rounded-lg first:ml-0 ${
+                  size === i ? "bg-[var(--violet-pale)]" : "hover:bg-[var(--mint)]"
+                }`}
+              >
+                <span
+                  className="rounded-full bg-[var(--text)]"
+                  style={{ width: 6 + i * 6, height: 6 + i * 6 }}
+                />
+              </button>
+            ))}
+          {tool === "move" && (
+            <p className="flex min-h-11 items-center px-2 text-sm text-[var(--muted)]">
+              Drag notes and text by their top bar.
+            </p>
+          )}
+        </div>
+
+        <div className="ml-auto flex">
+          <button type="button" onClick={() => dispatch({ type: "undo" })} disabled={!past.length} aria-label="Undo" title="Undo (Ctrl+Z)" className={iconButton}>
+            <Undo2 size={20} />
+          </button>
+          <button type="button" onClick={() => dispatch({ type: "redo" })} disabled={!future.length} aria-label="Redo" title="Redo (Ctrl+Y)" className={iconButton}>
+            <Redo2 size={20} />
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "commit", change: () => [] })}
+            disabled={!items.length}
+            aria-label="Clear the board"
+            title="Clear the board"
+            className={iconButton}
+          >
+            <Trash2 size={20} />
+          </button>
+        </div>
+      </div>
+
+      {full && (
+        <p role="alert" className="bg-[#ffe6df] px-4 py-2.5">
+          This browser has no room left, so your latest changes aren’t saved. Download this board, or
+          delete old ones in My boards.
+        </p>
+      )}
+
+      <div
+        ref={areaRef}
+        className="relative min-h-0 flex-1 overflow-hidden bg-[radial-gradient(#d5e4dc_1.2px,transparent_1.2px)] bg-[length:24px_24px]"
+      >
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 w-full h-full cursor-crosshair"
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-        />
-
-        {/* Stickies (draggable & resizable) */}
-        {stickies.map((s) => (
-          <Rnd
-            key={s.id}
-            size={{ width: s.width || 200, height: s.height || 200 }}
-            position={{ x: s.x, y: s.y }}
-            onDragStop={(e, d) => updateSticky({ ...s, x: d.x, y: d.y })}
-            onResizeStop={(e, direction, ref, delta, position) =>
-              updateSticky({
-                ...s,
-                width: parseInt(ref.style.width),
-                height: parseInt(ref.style.height),
-                x: position.x,
-                y: position.y,
-              })
-            }
-            minWidth={120}
-            minHeight={80}
-            style={{ zIndex: s.z || 10 }}
-          >
-            <motion.div
-              layout
-              initial={{ opacity: 0.85 }}
-              whileHover={{ opacity: 1 }}
-              className="p-3 rounded shadow-lg"
-              style={{
-                background: s.color || "#FFEB3B",
-                height: "100%",
-                overflow: "hidden",
-                position: "relative",
-              }}
-            >
-              <div className="flex justify-between items-start">
-                <div className="font-medium text-sm">Note</div>
-                <div className="flex gap-1">
-                  <button
-                    onClick={() => deleteSticky(s.id)}
-                    className="text-red-600 px-1 rounded hover:bg-white/20"
-                    title="Delete"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </div>
-
-              <textarea
-                value={s.text}
-                onChange={(e) => updateSticky({ ...s, text: e.target.value })}
-                className="w-full mt-2 bg-transparent resize-none outline-none text-sm"
-                style={{ minHeight: 100 }}
-              />
-            </motion.div>
-          </Rnd>
-        ))}
-
-        {/* Text overlay input */}
-        {textOverlay && (
-          <div
-            style={{
-              position: "absolute",
-              left: textOverlay.x,
-              top: textOverlay.y,
-              zIndex: 9999,
-            }}
-          >
-            <div className="bg-white p-2 rounded shadow-md text-gray-900">
-              <input
-                autoFocus
-                className="outline-none p-1 text-sm w-64"
-                value={textOverlay.value}
-                onChange={(e) =>
-                  setTextOverlay((t) => ({ ...t, value: e.target.value }))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") submitTextOverlay();
-                }}
-                placeholder="Enter text and press Enter"
-              />
-              <div className="flex justify-end gap-2 mt-2">
-                <button
-                  className="px-2 py-1 text-sm bg-gray-200 rounded"
-                  onClick={() => setTextOverlay(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  className="px-2 py-1 text-sm bg-blue-600 rounded text-white"
-                  onClick={submitTextOverlay}
-                >
-                  Add
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* New sticky creation modal */}
-        {isAddingSticky && (
-          <div
-            style={{
-              position: "absolute",
-              left: newStickyPos.x,
-              top: newStickyPos.y,
-              zIndex: 9999,
-            }}
-          >
-            <div className="bg-white text-gray-900 p-3 rounded shadow-md w-64">
-              <div className="flex justify-between items-center mb-2">
-                <div className="text-sm font-semibold">New Sticky</div>
-                <div>
-                  <button
-                    className="px-2 py-1 text-sm bg-gray-200 rounded"
-                    onClick={() => setIsAddingSticky(false)}
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-              <textarea
-                rows={4}
-                placeholder="Type note..."
-                value={newStickyPos.text || ""}
-                onChange={(e) =>
-                  setNewStickyPos((p) => ({ ...p, text: e.target.value }))
-                }
-                className="w-full p-2 rounded border"
-              />
-              <div className="flex gap-2 justify-end mt-2">
-                <button
-                  onClick={() => {
-                    setIsAddingSticky(false);
-                  }}
-                  className="px-3 py-1 rounded bg-gray-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => {
-                    const sticky = {
-                      id: uuidv4(),
-                      x: newStickyPos.x,
-                      y: newStickyPos.y,
-                      width: 220,
-                      height: 160,
-                      text: newStickyPos.text || "",
-                      color: [
-                        "#FFEB3B",
-                        "#FF9800",
-                        "#E91E63",
-                        "#4CAF50",
-                        "#2196F3",
-                      ][Math.floor(Math.random() * 5)],
-                      z: 20,
-                    };
-                    addSticky(sticky);
-                    setIsAddingSticky(false);
-                    setNewStickyPos({ x: 100, y: 100 });
-                  }}
-                  className="px-3 py-1 rounded bg-blue-600 text-white"
-                >
-                  Add
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Save modal */}
-        {showSaveModal && (
-          <div className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="bg-white dark:bg-gray-900 p-4 rounded-2xl w-96">
-              <div className="flex justify-between items-center mb-4">
-                <h3 className="font-semibold text-lg">Save Whiteboard</h3>
-                <button
-                  onClick={() => setShowSaveModal(false)}
-                  className="text-gray-500"
-                >
-                  ✕
-                </button>
-              </div>
-              <input
-                value={fileName}
-                onChange={(e) => setFileName(e.target.value)}
-                className="w-full p-2 rounded border mb-4 text-gray-900"
-                placeholder="File name"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  onClick={() => setShowSaveModal(false)}
-                  className="px-4 py-2 rounded bg-gray-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={confirmSave}
-                  className="px-4 py-2 rounded bg-blue-600 text-white flex items-center gap-2"
-                >
-                  <Save size={14} /> Save
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Saved files sidebar */}
-        <div
-          className={`fixed top-0 right-0 h-full w-80 bg-gray-800 shadow-xl transform transition-transform z-40 ${
-            showSavedSidebar ? "translate-x-0" : "translate-x-full"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          aria-label="Drawing area"
+          className={`absolute inset-0 h-full w-full touch-none ${
+            { pen: "cursor-crosshair", eraser: "cursor-cell", text: "cursor-text", note: "cursor-copy" }[tool] ?? ""
           }`}
-        >
-          <div className="p-4 border-b border-gray-700 flex items-center justify-between">
-            <div>
-              <h3 className="font-semibold">Saved Whiteboards</h3>
-              <p className="text-xs text-gray-400">Local storage & backend</p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                className="px-2 py-1 rounded bg-gray-700"
-                onClick={() => {}}
-              >
-                Refresh
-              </button>
-              <button
-                className="px-2 py-1 rounded bg-gray-700"
-                onClick={() => setShowSavedSidebar(false)}
-              >
-                Close
-              </button>
-            </div>
-          </div>
-
-          <div className="p-3 overflow-y-auto h-full space-y-3">
-            {savedFiles.length === 0 ? (
-              <div className="text-gray-400">No saved files yet</div>
-            ) : (
-              savedFiles.map((f) => (
-                <div key={f.id} className="bg-gray-700 rounded p-2">
-                  <div className="flex items-center justify-between">
-                    <div
-                      className="truncate"
-                      onClick={() => loadSavedFile(f)}
-                      style={{ cursor: "pointer" }}
-                    >
-                      <div className="font-medium">{f.name}</div>
-                      <div className="text-xs text-gray-400">{f.date}</div>
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => downloadCombinedImage(f.name)}
-                        className="px-2 py-1 rounded bg-green-600 text-xs"
-                      >
-                        Download
-                      </button>
-                      <button
-                        onClick={() => deleteSaved(f.id)}
-                        className="px-2 py-1 rounded bg-red-600 text-xs"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                  <div className="mt-2 bg-gray-600 rounded overflow-hidden">
-                    <img
-                      src={f.dataURL}
-                      alt={f.name}
-                      className="w-full h-28 object-cover"
-                    />
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+        />
+        {items.length === 0 && (
+          <p className="pointer-events-none absolute inset-0 grid place-content-center p-6 text-center text-lg text-[var(--muted)]">
+            Draw, type or add a note. Your board saves itself.
+          </p>
+        )}
+        <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `scale(${view.scale})` }}>
+          {items
+            .filter(({ type }) => type === "note" || type === "text")
+            .map((item) => (
+              <BoardItem
+                key={item.id}
+                item={item}
+                scale={view.scale}
+                active={tool === "move"}
+                autoFocus={item.id === newId}
+                onType={(text) => dispatch({ type: "live", change: patch(item.id, { text }) })}
+                onFocus={() => (beforeTyping.current = itemsRef.current)}
+                onBlur={() => onItemBlur(item.id)}
+                onMove={(values) => dispatch({ type: "commit", change: patch(item.id, values) })}
+                onDelete={() =>
+                  dispatch({
+                    type: "commit",
+                    change: (list) => list.filter(({ id }) => id !== item.id),
+                  })
+                }
+              />
+            ))}
         </div>
       </div>
+
+      {boards && (
+        <BoardList
+          boards={boards}
+          currentId={boardId}
+          onOpen={open}
+          onNew={() => open(blank())}
+          onDelete={remove}
+          onClose={() => setBoards(null)}
+        />
+      )}
     </div>
   );
-}
+};
+
+const WhiteBoard = () =>
+  localStorage.getItem("userId") ? <Board /> : <Navigate to="/" replace />;
+
+export default WhiteBoard;

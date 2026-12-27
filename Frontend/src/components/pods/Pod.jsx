@@ -1,33 +1,36 @@
-import React, { useState } from "react";
+import React from "react";
+import { Navigate, useSearchParams } from "react-router-dom";
+import { useUserPods } from "../../utils/pods";
+import { Loading } from "../dashboard/States";
 import PodList from "./PodList";
 import ChatContainer from "./ChatContainer";
+import "../ui.css";
 
+// Shows the list of pods, or one pod's chat on its own
 export default function Pod() {
-  const [selectedPod, setSelectedPod] = useState(null);
+  const userId = localStorage.getItem("userId");
+  // The open pod lives in the address, so refresh and the back button work
+  const [params] = useSearchParams();
+  const podId = params.get("pod");
+  const { pods, failed, load } = useUserPods(userId);
+  const selected = pods?.find((pod) => pod._id === podId);
 
-  const handleSelectPod = (pod) => {
-    setSelectedPod(pod);
-  };
+  if (!userId) return <Navigate to="/" replace />;
+
+  if (selected) {
+    return (
+      <div className="ui app-fill flex bg-white">
+        <ChatContainer key={selected._id} pod={selected} userId={userId} />
+      </div>
+    );
+  }
 
   return (
-    <div className="w-full h-full flex flex-col md:flex-row bg-transparent text-white">
-      {/* Pod List */}
-      <div
-        className={`
-          w-full md:w-1/4  
-          ${selectedPod ? "md:block hidden" : "block"} 
-          overflow-y-auto
-          rounded-xl bg-gradient-to-b from-[#111827] via-[#1f2937] to-[#0f172a] border-r border-gray-800
-        `}
-      >
-        <PodList onSelectPod={handleSelectPod} />
-      </div>
-
-      {/* Chat Container */}
-      {selectedPod && (
-        <div className="w-full md:w-3/4 h-full">
-          <ChatContainer pod={selectedPod} isOpen={!!selectedPod} />
-        </div>
+    <div className="ui app-page -m-5 bg-[#f5faf7]">
+      {podId && !pods && !failed ? (
+        <Loading label="Opening the chat" className="h-60" />
+      ) : (
+        <PodList pods={pods} failed={failed} onRetry={load} />
       )}
     </div>
   );

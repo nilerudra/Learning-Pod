@@ -1,5 +1,25 @@
 [
   {
+    "category": "Everyday Skills",
+    "fields": [
+      "Cooking and Baking",
+      "Learning a Language",
+      "Gardening",
+      "Playing an Instrument",
+      "Drawing and Painting",
+      "Sewing and Knitting",
+      "Home Repairs",
+      "Managing Money",
+      "Fitness and Health",
+      "First Aid",
+      "Everyday Maths",
+      "Using a Computer",
+      "Public Speaking",
+      "Chess",
+      "Parenting"
+    ]
+  },
+  {
     "category": "Natural Sciences",
     "fields": [
       "Physics",

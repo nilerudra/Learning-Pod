@@ -1,149 +1,112 @@
-import React, { useState, useEffect } from "react";
-import "./TaskSubmission.css";
-import { apiGeneral } from "../../utils/urls";
+import React, { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import axios from "axios";
 import { toast } from "react-toastify";
+import { ExternalLink, FileText, Image } from "lucide-react";
+import { domain } from "../../utils/domain";
+import { apiGeneral } from "../../utils/urls";
+import { LoadError, Loading } from "../dashboard/States";
+import { Field, FormError, FormPage, Panel } from "../forms/Fields";
 
 const TaskSubmission = () => {
-  const [taskTitle, setTaskTitle] = useState("");
-  const [taskDescription, setTaskDescription] = useState("");
-  const [previousSubmissions, setPreviousSubmissions] = useState([]);
-  const [file, setFile] = useState(null);
-  const [url, setUrl] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const userId = localStorage.getItem("userId");
+  const [params] = useSearchParams();
+  const podId = params.get("pod");
+  const [submissions, setSubmissions] = useState(null);
+  const [listFailed, setListFailed] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(async () => {
+    setListFailed(false);
+    try {
+      const { data } = await axios.get(apiGeneral.submissions);
+      // The API returns everyone's work, so keep only this person's
+      setSubmissions(data.data.filter((item) => item.userId === userId));
+    } catch (error) {
+      console.error("Error fetching submissions:", error);
+      setListFailed(true);
+    }
+  }, [userId]);
 
   useEffect(() => {
-    const getPreviousSubmittedFiles = async () => {
-      try {
-        const response = await fetch(`${apiGeneral.submissions}`);
-        if (response.ok) {
-          const data = await response.json();
-          setPreviousSubmissions(data.data);
-        } else {
-          console.error(
-            "Failed to fetch previous submissions:",
-            response.statusText
-          );
-        }
-      } catch (error) {
-        console.error("Error fetching previous submissions:", error);
-      }
-    };
+    if (userId) load();
+  }, [userId, load]);
 
-    getPreviousSubmittedFiles();
-  }, []);
+  const submit = async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const body = new FormData(form);
+    body.append("userId", userId);
+    if (podId) body.append("podId", podId);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
-
-    if (file) {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("title", taskTitle);
-      formData.append("description", taskDescription);
-      formData.append("userId", localStorage.getItem("userId"));
-
-      try {
-        const response = await fetch(
-          "https://learning-pod-e3wo.onrender.com/files/upload",
-          {
-            method: "POST",
-            body: formData,
-          }
-        );
-
-        if (response.ok) {
-          const data = await response.json();
-          setUrl(data.fileUrl);
-          toast.success("Task submitted successfully!");
-          setPreviousSubmissions((prev) => [...prev, data.submission]);
-        } else {
-          toast.error("Task submission failed!");
-          setError("Upload failed. Please try again.");
-        }
-      } catch (error) {
-        console.error("Error uploading file:", error);
-        setError("An error occurred. Please try again.");
-      } finally {
-        setLoading(false);
-      }
+    setSending(true);
+    setFailed(false);
+    try {
+      await axios.post(`${domain}/files/upload`, body);
+      toast.success("Your work is in");
+      form.reset();
+      load();
+    } catch (error) {
+      console.error("Error submitting task:", error);
+      setFailed(true);
+    } finally {
+      setSending(false);
     }
   };
 
-  const handlePdfOpen = (file) => {
-    window.open(file, "_blank", "noreferrer");
-  };
-
   return (
-    <div className="task-submission-container p-4">
-      <form className="task-submission-form space-y-4" onSubmit={handleSubmit}>
-        <h2 className="text-2xl font-semibold">Submit Your Task</h2>
-        <input
-          type="text"
-          value={taskTitle}
-          onChange={(e) => setTaskTitle(e.target.value)}
-          placeholder="Task Title"
-          required
-          className="w-full p-2 border border-gray-300 rounded"
-        />
-        <textarea
-          value={taskDescription}
-          onChange={(e) => setTaskDescription(e.target.value)}
-          placeholder="Task Description"
-          required
-          className="w-full p-2 border border-gray-300 rounded"
-        />
-        <input
-          type="file"
-          onChange={(e) => setFile(e.target.files[0])}
-          required
-          className="block w-full"
-        />
-        <button
-          type="submit"
-          disabled={loading}
-          className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:bg-blue-400"
-        >
-          {loading ? "Submitting..." : "Submit Task"}
+    <FormPage title="Hand in your work" intro="Add a file and say a little about what you did.">
+      <Panel as="form" onSubmit={submit} className="space-y-6">
+        <Field label="Task title">
+          <input name="title" className="lp-input" pattern=".*\S.*" title="Please enter a title" required />
+        </Field>
+        <Field label="About your work">
+          <textarea name="description" rows={4} className="lp-input" required />
+        </Field>
+        <Field label="Your file">
+          <input name="file" type="file" className="lp-input" required />
+        </Field>
+        {failed && (
+          <FormError>We couldn’t send your work. Nothing you typed was lost, so please try again.</FormError>
+        )}
+        <button type="submit" disabled={sending} className="lp-btn lp-btn-main">
+          {sending ? "Sending…" : "Hand in"}
         </button>
-      </form>
+      </Panel>
 
-      <hr className="my-6 border-gray-300" />
-
-      <div className="previous-submissions">
-        <h3 className="text-xl font-semibold mb-4">Previous Submissions</h3>
-        <div className="submissions-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-          {previousSubmissions.length === 0 ? (
-            <p>No previous submissions</p>
-          ) : (
-            previousSubmissions.map((task) => (
-              <div
-                className="submission-item border rounded p-3 shadow cursor-pointer hover:shadow-md"
-                key={task._id}
-                onClick={() => handlePdfOpen(task.file)}
-              >
-                <div className="submission-preview mb-2">
-                  {task.contentType?.includes("image") ? (
-                    <img
-                      src={task.file}
-                      alt="Preview"
-                      className="w-full h-40 object-cover rounded"
-                    />
-                  ) : (
-                    <span className="text-4xl">📄</span>
-                  )}
-                </div>
-                <div className="submission-info">
-                  <h4 className="text-lg font-medium">{task.title}</h4>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+      <h2 className="mb-3 mt-10 text-2xl font-bold">Work you’ve handed in</h2>
+      {listFailed ? (
+        <LoadError what="your work" onRetry={load} />
+      ) : !submissions ? (
+        <Loading label="Loading your work" className="h-24" />
+      ) : submissions.length === 0 ? (
+        <p className="text-[var(--muted)]">Nothing yet.</p>
+      ) : (
+        <ul className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] bg-white">
+          {[...submissions].reverse().map((item) => {
+            const Icon = item.contentType?.includes("image") ? Image : FileText;
+            return (
+              <li key={item._id}>
+                <a
+                  href={item.file}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="group flex items-center gap-4 px-5 py-4"
+                >
+                  <Icon size={22} className="shrink-0 text-[var(--violet)]" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <span className="block font-semibold group-hover:text-[var(--violet)]">{item.title}</span>
+                    <span className="block text-sm text-[var(--muted)]">{item.description}</span>
+                  </span>
+                  <ExternalLink size={18} className="shrink-0 text-[var(--muted)]" aria-label="Opens in a new tab" />
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </FormPage>
   );
 };
 

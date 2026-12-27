@@ -1,56 +1,48 @@
 import React from "react";
-import { Trophy, BookOpen } from "lucide-react";
+import { LogOut } from "lucide-react";
+import { logOut } from "../../utils/session";
 
-export default function ProfileHeader({ user, totalRoadmaps, totalCompleted }) {
+// Database ids start with the time they were made, which is when the account was created
+const joinedOn = (userId) =>
+  /^[0-9a-f]{24}$/i.test(userId)
+    ? new Date(parseInt(userId.slice(0, 8), 16) * 1000).toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric",
+      })
+    : null;
+
+// stats: [[value, label]]; a value is null until it has loaded
+const ProfileHeader = ({ user, userId, stats }) => {
+  const joined = joinedOn(userId);
   return (
-    <div className="relative w-full rounded-2xl overflow-hidden bg-gradient-to-r from-[#111827] via-[#1f2937] to-[#0f172a] shadow-lg shadow-blue-500/10 border border-white/10 p-6">
-      <div className="absolute inset-0 bg-gradient-to-r from-blue-500/10 via-green-400/10 to-transparent blur-3xl opacity-30" />
-
-      <div className="relative flex flex-col sm:flex-row items-center justify-between gap-6">
-        <div className="flex items-center gap-5 text-white">
-          <div className="relative">
-            <img
-              src={user.photo || "https://via.placeholder.com/100"}
-              alt="User Avatar"
-              className="w-24 h-24 rounded-full border-2 border-blue-500 object-cover shadow-md shadow-blue-400/20"
-            />
-            <div className="absolute bottom-1 right-1 w-4 h-4 bg-green-500 rounded-full border-2 border-[#111827]" />
-          </div>
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight">{user.name}</h2>
-            <p className="text-gray-300 text-sm">{user.email}</p>
-            <p className="text-xs text-gray-500 mt-1">
-              Member since {new Date(user.createdAt).toLocaleDateString()}
-            </p>
-          </div>
+    <div className="rounded-xl bg-[var(--mint)] p-6 sm:p-8">
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+        <span className="lp-display grid h-24 w-24 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--violet)] text-4xl font-bold text-white">
+          {user?.photo ? (
+            <img src={user.photo} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+          ) : (
+            user?.name?.[0]
+          )}
+        </span>
+        <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+          <h1 className="text-3xl font-bold leading-tight sm:text-4xl">{user?.name ?? "Your profile"}</h1>
+          <p className="mt-1">{user?.email}</p>
+          {joined && <p className="text-[var(--muted)]">Learning here since {joined}</p>}
         </div>
-
-        <div className="flex flex-col sm:flex-row gap-8 text-center text-white">
-          <div className="bg-gradient-to-tr from-blue-600/20 to-transparent p-4 rounded-xl border border-blue-500/20 hover:scale-105 transition">
-            <div className="flex items-center justify-center gap-2">
-              <BookOpen className="text-blue-400" size={22} />
-              <h3 className="text-2xl font-bold text-blue-400 ">
-                {totalRoadmaps}
-              </h3>
-            </div>
-            <p className="text-xs text-gray-400 mt-1 uppercase tracking-wider">
-              Roadmaps Generated
-            </p>
-          </div>
-
-          <div className="bg-gradient-to-tr from-green-600/20 to-transparent p-4 rounded-xl border border-green-500/20 hover:scale-105 transition">
-            <div className="flex items-center justify-center gap-2">
-              <Trophy className="text-green-400" size={22} />
-              <h3 className="text-2xl font-bold text-green-400">
-                {totalCompleted}
-              </h3>
-            </div>
-            <p className="text-xs text-gray-400 mt-1 uppercase tracking-wider">
-              Topics Completed
-            </p>
-          </div>
-        </div>
+        <button type="button" onClick={logOut} className="lp-btn lp-btn-quiet self-start sm:self-center">
+          <LogOut size={18} aria-hidden="true" /> Log out
+        </button>
       </div>
+      <dl className="mt-7 grid grid-cols-3 gap-3 border-t border-[var(--green)]/30 pt-5">
+        {stats.map(([value, label]) => (
+          <div key={label} className="flex flex-col-reverse justify-end">
+            <dt className="text-sm text-[var(--muted)] sm:text-base">{label}</dt>
+            <dd className="lp-display text-3xl font-bold tabular-nums sm:text-4xl">{value ?? "–"}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
-}
+};
+
+export default ProfileHeader;

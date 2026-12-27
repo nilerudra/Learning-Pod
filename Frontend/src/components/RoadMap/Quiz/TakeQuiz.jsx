@@ -1,736 +1,290 @@
-import React, { useState, useEffect } from "react";
-import { useParams, useLocation, useNavigate } from "react-router-dom";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  ArrowLeft,
-  Check,
-  X,
-  Download,
-  AlertCircle,
-  ChevronRight,
-  ChevronLeft,
-} from "lucide-react";
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import { jsPDF } from "jspdf";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { toast } from "react-toastify";
+import { ArrowRight, Check, Download, RotateCcw, X } from "lucide-react";
+import { percent, share, splitPhase } from "../../../utils/roadmaps";
+import { loadQuiz, saveQuizDone } from "../../../utils/quiz";
+import { savePdf } from "../../../utils/pdf";
+import { Panel } from "../../forms/Fields";
+import { Loading } from "../../dashboard/States";
+import PodProgress from "../../dashboard/PodProgress";
+import StudyPage from "../StudyPage";
 
-const TakeQuiz = () => {
-  const { phaseId } = useParams();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const { phaseName } = location.state || {};
-  const userId = localStorage.getItem("userId");
-
-  const [quizData, setQuizData] = useState(null);
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
-  const [userAnswers, setUserAnswers] = useState({});
-  const [showResults, setShowResults] = useState(false);
-  const [score, setScore] = useState(0);
-  const [interviewQuestions, setInterviewQuestions] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [showToast, setShowToast] = useState(false);
-  const [toastMessage, setToastMessage] = useState("");
-  const [toastType, setToastType] = useState(""); // success, error, warning
-  const [expandedQuestion, setExpandedQuestion] = useState(null);
-
-  // Progress calculation
-  const progress = quizData
-    ? Math.round(
-        (Object.keys(userAnswers).length / quizData.questions.length) * 100
-      )
-    : 0;
+const Question = ({ item, number, total, picked, onPick, onNext }) => {
+  const headingRef = useRef(null);
+  const right = picked === item.answer;
 
   useEffect(() => {
-    const generateQuiz = async () => {
-      if (!phaseId) {
-        setError("Phase ID is missing");
-        setLoading(false);
-        return;
-      }
-      if (!phaseName) {
-        setError("Phase name is missing");
-        setLoading(false);
-        return;
-      }
-      if (!userId) {
-        setError("User ID is missing. Please log in.");
-        setLoading(false);
-        return;
-      }
-
-      try {
-        // Mock phase context based on phaseName
-        const phaseContext = {
-          topics: phaseName.includes("Beginner")
-            ? [
-                "HTML",
-                "CSS",
-                "JavaScript",
-                "Responsive Design",
-                "Git",
-                "VS Code",
-              ]
-            : phaseName.includes("Intermediate")
-            ? ["React", "Node.js", "APIs", "Databases", "Express"]
-            : ["Next.js", "DevOps", "Web3", "Microservices"],
-          description: `Learn foundational skills for ${phaseName.toLowerCase()}.`,
-        };
-
-        // Initialize Gemini API
-        const genAI = new GoogleGenerativeAI(
-          import.meta.env.VITE_GEMINI_API_KEY
-        );
-        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-
-        // Generate quiz
-        const quizPrompt = `
-  Generate a quiz with exactly 10 multiple-choice questions (4 options each, one correct answer) for the '${phaseName}' phase. The quiz should test understanding of key topics: ${phaseContext.topics.join(
-          ", "
-        )}. Tailor difficulty to the phase (e.g., simple for beginners, complex for experts).
-  
-  **Required Structure:**
-  {
-    "questions": [
-      {
-        "id": 1,
-        "question": "Question text here",
-        "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
-        "correctAnswer": "Option 1"
-      },
-      ...
-    ]
-  }
-  
-  **Guidelines:**
-  - Ensure exactly 10 questions, numbered 1 to 10.
-  - Questions should be clear, concise, and cover all topics.
-  - Options should be plausible, with one correct answer.
-  - Return only a pure JSON object without any markdown formatting or extra explanation.
-  `;
-
-        const quizResult = await model.generateContent(quizPrompt);
-        const quizText = await quizResult.response.text();
-
-        // Log raw response for debugging (optional)
-        console.log("Raw quiz text:", quizText);
-
-        // Helper to extract JSON from raw string
-        const extractJson = (text) => {
-          const jsonStart = text.indexOf("{");
-          const jsonEnd = text.lastIndexOf("}");
-          if (jsonStart === -1 || jsonEnd === -1) {
-            throw new Error("No JSON object found in response");
-          }
-          const jsonString = text.substring(jsonStart, jsonEnd + 1);
-          return JSON.parse(jsonString);
-        };
-
-        let quizData;
-        try {
-          quizData = extractJson(quizText);
-        } catch (parseError) {
-          console.error("Error parsing quiz response:", parseError.message);
-          throw new Error("Failed to parse quiz data");
-        }
-
-        // Validate quiz data
-        if (!quizData.questions || quizData.questions.length !== 10) {
-          throw new Error("Invalid quiz format: Expected 10 questions");
-        }
-        for (const question of quizData.questions) {
-          if (
-            !question.id ||
-            !question.question ||
-            !Array.isArray(question.options) ||
-            question.options.length !== 4 ||
-            !question.correctAnswer ||
-            !question.options.includes(question.correctAnswer)
-          ) {
-            throw new Error("Invalid question format");
-          }
-        }
-
-        setQuizData(quizData);
-        setLoading(false);
-      } catch (err) {
-        setError(err.message);
-        setLoading(false);
-      }
-    };
-
-    generateQuiz();
-  }, [phaseId, phaseName, userId]);
-
-  const showToastNotification = (message, type = "warning") => {
-    setToastMessage(message);
-    setToastType(type);
-    setShowToast(true);
-    setTimeout(() => {
-      setShowToast(false);
-    }, 3000);
-  };
-
-  const handleAnswerSelect = (questionId, answer) => {
-    setUserAnswers((prev) => ({
-      ...prev,
-      [questionId]: answer,
-    }));
-  };
-
-  const handleNext = () => {
-    if (!userAnswers[quizData.questions[currentQuestionIndex].id]) {
-      showToastNotification(
-        "Please select an answer before proceeding.",
-        "warning"
-      );
-      return;
-    }
-    if (currentQuestionIndex < quizData.questions.length - 1) {
-      setCurrentQuestionIndex(currentQuestionIndex + 1);
-    }
-  };
-
-  const handlePrevious = () => {
-    if (currentQuestionIndex > 0) {
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
-    }
-  };
-
-  const handleSubmit = async () => {
-    if (Object.keys(userAnswers).length !== quizData.questions.length) {
-      // Count unanswered questions
-      const answered = Object.keys(userAnswers).length;
-      const total = quizData.questions.length;
-      const remaining = total - answered;
-
-      showToastNotification(
-        `Please answer all questions before submitting. (${remaining} remaining)`,
-        "error"
-      );
-      return;
-    }
-
-    // Calculate score
-    let correctCount = 0;
-    quizData.questions.forEach((question) => {
-      if (userAnswers[question.id] === question.correctAnswer) {
-        correctCount++;
-      }
-    });
-    setScore(correctCount);
-
-    // Generate interview questions - FIX: Modified to handle parsing issues
-    try {
-      const genAI = new GoogleGenerativeAI(import.meta.env.VITE_GEMINI_API_KEY);
-      const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-
-      const interviewPrompt = `
-        Generate exactly 50 interview questions for a candidate preparing for a role related to the '${phaseName}' phase. 
-        The questions should cover key topics: ${
-          phaseName.includes("Beginner")
-            ? "HTML, CSS, JavaScript, responsive design, Git, VS Code"
-            : phaseName.includes("Intermediate")
-            ? "React, Node.js, APIs, databases, Express"
-            : "Next.js, DevOps, Web3, microservices"
-        }.
-
-        Format each question exactly like this:
-        Question 1: [Question text]
-        Question 2: [Question text]
-        ...
-        Question 10: [Question text]
-
-        Do not include any other text or explanations. Just provide exactly 50 questions numbered from 1 to 50.
-      `;
-
-      const interviewResult = await model.generateContent(interviewPrompt);
-      const interviewText = await interviewResult.response.text();
-
-      // Better regex pattern to extract questions
-      const questionPattern = /Question\s+\d+:\s+(.*?)(?=Question\s+\d+:|$)/gs;
-      const matches = Array.from(interviewText.matchAll(questionPattern));
-
-      // Extract just the question text from each match
-      const questions = matches.map((match) => match[1].trim());
-
-      // Fallback if we don't get exactly 10 questions
-      if (questions.length !== 50) {
-        // Simple line-by-line parsing as fallback
-        const fallbackQuestions = interviewText
-          .split("\n")
-          .filter((line) => line.trim().startsWith("Question"))
-          .map((line) => line.replace(/^Question\s+\d+:\s+/, "").trim());
-
-        if (fallbackQuestions.length >= 10) {
-          setInterviewQuestions(fallbackQuestions.slice(0, 10));
-        } else {
-          // Generate placeholder questions if parsing fails
-          const defaultQuestions = [
-            `What experience do you have with ${phaseName} technologies?`,
-            `How would you approach debugging in a ${phaseName} project?`,
-            `Describe your workflow when developing a new feature.`,
-            `How do you stay updated with the latest trends in web development?`,
-            `What challenges have you faced in previous projects?`,
-            `How do you ensure code quality?`,
-            `Describe your experience with version control systems.`,
-            `How do you approach optimization in your projects?`,
-            `What team collaboration tools have you used?`,
-            `How do you handle tight deadlines?`,
-          ];
-          setInterviewQuestions(defaultQuestions);
-        }
-      } else {
-        setInterviewQuestions(questions);
-      }
-    } catch (err) {
-      console.error("Error generating interview questions:", err.message);
-      // Generate fallback questions instead of showing error
-      const fallbackQuestions = [
-        `What experience do you have with ${phaseName} technologies?`,
-        `How would you approach debugging in a ${phaseName} project?`,
-        `Describe your workflow when developing a new feature.`,
-        `How do you stay updated with the latest trends in web development?`,
-        `What challenges have you faced in previous projects?`,
-        `How do you ensure code quality?`,
-        `Describe your experience with version control systems.`,
-        `How do you approach optimization in your projects?`,
-        `What team collaboration tools have you used?`,
-        `How do you handle tight deadlines?`,
-      ];
-      setInterviewQuestions(fallbackQuestions);
-    }
-
-    // Show toast for submission
-    showToastNotification("Quiz submitted successfully!", "success");
-    setShowResults(true);
-  };
-
-  const handleDownloadInterviewQuestions = () => {
-    if (!interviewQuestions.length) return;
-
-    const doc = new jsPDF({
-      orientation: "portrait",
-      unit: "mm",
-      format: "a4",
-    });
-
-    doc.setFont("helvetica");
-    doc.setFontSize(16);
-    doc.text(`Interview Questions for ${phaseName}`, 20, 20);
-
-    doc.setFontSize(12);
-    let y = 30;
-    interviewQuestions.forEach((question, index) => {
-      if (y > 260) {
-        doc.addPage();
-        y = 20;
-      }
-      const wrappedText = doc.splitTextToSize(`${index + 1}. ${question}`, 170);
-      doc.text(wrappedText, 20, y);
-      y += wrappedText.length * 5 + 5;
-    });
-
-    doc.save(
-      `interview-questions-${phaseName.replace(/\s+/g, "-").toLowerCase()}.pdf`
-    );
-    showToastNotification(
-      "Interview questions downloaded successfully!",
-      "success"
-    );
-  };
-
-  const toggleExpandQuestion = (id) => {
-    if (expandedQuestion === id) {
-      setExpandedQuestion(null);
-    } else {
-      setExpandedQuestion(id);
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-gray-900 text-white p-6 flex items-center justify-center">
-        <div className="text-center">
-          <div className="w-16 h-16 border-t-4 border-blue-500 border-solid rounded-full animate-spin mx-auto mb-4"></div>
-          <h1 className="text-3xl font-bold">Preparing your quiz...</h1>
-          <p className="text-gray-400 mt-2">This might take a few moments</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error || !quizData) {
-    return (
-      <div className="min-h-screen bg-gray-900 text-white p-6">
-        <div className="max-w-4xl mx-auto text-center">
-          <div className="bg-red-500/20 p-4 rounded-lg mb-6 inline-block">
-            <AlertCircle className="w-12 h-12 text-red-500 mx-auto" />
-          </div>
-          <h1 className="text-3xl font-bold">{error || "No quiz available"}</h1>
-          <button
-            onClick={() => navigate("/roadmap")}
-            className="mt-6 px-6 py-3 bg-blue-600 rounded-md hover:bg-blue-700 transition flex items-center mx-auto"
-          >
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Return to Roadmap
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Toast component with higher z-index
-  const Toast = () => (
-    <AnimatePresence>
-      {showToast && (
-        <motion.div
-          initial={{ opacity: 0, y: -20 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -20 }}
-          className={`fixed top-20 right-4 z-50 p-4 rounded-md shadow-lg flex items-center ${
-            toastType === "error"
-              ? "bg-red-600"
-              : toastType === "success"
-              ? "bg-green-600"
-              : "bg-yellow-600"
-          }`}
-          style={{ zIndex: 9999 }} // Added explicit z-index
-        >
-          {toastType === "error" && <X className="w-5 h-5 mr-2" />}
-          {toastType === "success" && <Check className="w-5 h-5 mr-2" />}
-          {toastType === "warning" && <AlertCircle className="w-5 h-5 mr-2" />}
-          <span>{toastMessage}</span>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
-
-  if (showResults) {
-    return (
-      <div className="min-h-screen bg-gray-900 text-white p-6 relative">
-        <Toast />
-        <div className="max-w-4xl mx-auto">
-          <div className="mb-8 flex justify-between items-center">
-            <div>
-              <button
-                onClick={() => navigate("/roadmap")}
-                className="flex items-center text-gray-400 hover:text-white mb-4 transition"
-              >
-                <ArrowLeft className="w-4 h-4 mr-2" />
-                Back to Roadmap
-              </button>
-              <motion.h1
-                initial={{ opacity: 0, y: -20 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="text-3xl font-bold bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500 bg-clip-text text-transparent"
-              >
-                Quiz Results: {phaseName}
-              </motion.h1>
-            </div>
-            {interviewQuestions.length > 0 && (
-              <button
-                onClick={handleDownloadInterviewQuestions}
-                className="flex items-center px-4 py-2 bg-blue-600 rounded-md hover:bg-blue-700 transition text-sm font-medium"
-              >
-                <Download className="w-4 h-4 mr-2" />
-                Download Interview Questions
-              </button>
-            )}
-          </div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="bg-gray-800 p-6 rounded-lg shadow-lg mb-8"
-          >
-            <div className="flex items-center justify-between mb-6">
-              <h2 className="text-2xl font-semibold">
-                Your Score: {score} / {quizData.questions.length}
-              </h2>
-              <div className="flex items-center">
-                <div className="h-3 w-32 bg-gray-700 rounded-full mr-2 overflow-hidden">
-                  <div
-                    className={`h-full ${
-                      score / quizData.questions.length >= 0.7
-                        ? "bg-green-500"
-                        : score / quizData.questions.length >= 0.4
-                        ? "bg-yellow-500"
-                        : "bg-red-500"
-                    }`}
-                    style={{
-                      width: `${(score / quizData.questions.length) * 100}%`,
-                    }}
-                  ></div>
-                </div>
-                <span className="text-sm text-gray-400">
-                  {Math.round((score / quizData.questions.length) * 100)}%
-                </span>
-              </div>
-            </div>
-
-            {quizData.questions.map((question) => (
-              <motion.div
-                key={question.id}
-                className={`mb-6 p-4 rounded-md transition-colors ${
-                  userAnswers[question.id] === question.correctAnswer
-                    ? "bg-green-900/20 border border-green-700/30"
-                    : "bg-red-900/20 border border-red-700/30"
-                }`}
-              >
-                <div
-                  className="cursor-pointer flex justify-between items-center"
-                  onClick={() => toggleExpandQuestion(question.id)}
-                >
-                  <h3 className="text-lg font-semibold">{question.question}</h3>
-                  {userAnswers[question.id] === question.correctAnswer ? (
-                    <Check className="flex-shrink-0 w-5 h-5 text-green-500 ml-2" />
-                  ) : (
-                    <X className="flex-shrink-0 w-5 h-5 text-red-500 ml-2" />
-                  )}
-                </div>
-
-                <AnimatePresence>
-                  {expandedQuestion === question.id && (
-                    <motion.div
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{ height: "auto", opacity: 1 }}
-                      exit={{ height: 0, opacity: 0 }}
-                      className="overflow-hidden"
-                    >
-                      <div className="mt-3 space-y-2">
-                        {question.options.map((option, idx) => (
-                          <div
-                            key={idx}
-                            className={`p-2 rounded ${
-                              option === question.correctAnswer
-                                ? "bg-green-500/20 border border-green-500/30"
-                                : option === userAnswers[question.id] &&
-                                  option !== question.correctAnswer
-                                ? "bg-red-500/20 border border-red-500/30"
-                                : "bg-gray-700/40"
-                            }`}
-                          >
-                            {option}
-                            {option === question.correctAnswer && (
-                              <Check className="inline w-4 h-4 text-green-500 ml-2" />
-                            )}
-                            {option === userAnswers[question.id] &&
-                              option !== question.correctAnswer && (
-                                <X className="inline w-4 h-4 text-red-500 ml-2" />
-                              )}
-                          </div>
-                        ))}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {!expandedQuestion && (
-                  <p className="text-gray-300 mt-2">
-                    Your Answer: {userAnswers[question.id] || "Not answered"}
-                  </p>
-                )}
-              </motion.div>
-            ))}
-          </motion.div>
-
-          {interviewQuestions.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0, transition: { delay: 0.3 } }}
-              className="mt-10"
-            >
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-xl font-semibold">
-                  Practice Interview Questions
-                </h2>
-                <button
-                  onClick={handleDownloadInterviewQuestions}
-                  className="flex items-center px-3 py-1 bg-gray-700 rounded-md hover:bg-gray-600 transition text-xs font-medium"
-                >
-                  <Download className="w-3 h-3 mr-1" />
-                  Download PDF
-                </button>
-              </div>
-              <div className="bg-gray-800 rounded-lg overflow-hidden shadow-lg">
-                {interviewQuestions.map((question, index) => (
-                  <div
-                    key={index}
-                    className={`p-4 ${
-                      index % 2 === 0 ? "bg-gray-800" : "bg-gray-800/50"
-                    } border-b border-gray-700/50 hover:bg-gray-700/30 transition`}
-                  >
-                    <p className="text-gray-300">
-                      <span className="font-semibold text-blue-400">
-                        {index + 1}.
-                      </span>{" "}
-                      {question}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </motion.div>
-          )}
-
-          <div className="mt-10 text-center">
-            <button
-              onClick={() => navigate("/roadmap")}
-              className="px-6 py-3 bg-purple-600 rounded-md hover:bg-purple-700 transition text-white font-medium"
-            >
-              Return to Roadmap
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const currentQuestion = quizData.questions[currentQuestionIndex];
+    if (number > 1) headingRef.current?.focus();
+  }, [number]);
 
   return (
-    <div className="min-h-screen bg-gray-900 text-white p-6 relative">
-      <Toast />
-      <div className="max-w-4xl mx-auto">
-        <div className="mb-8">
-          <button
-            onClick={() => navigate("/roadmap")}
-            className="flex items-center text-gray-400 hover:text-white mb-4 transition"
-          >
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back to Roadmap
-          </button>
-          <motion.h1
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="text-3xl font-bold bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500 bg-clip-text text-transparent"
-          >
-            Quiz: {phaseName}
-          </motion.h1>
+    <Panel>
+      <div className="flex items-center gap-4">
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--mint)]">
+          <div
+            className="h-full rounded-full bg-[var(--green)] transition-[width] duration-300"
+            style={{ width: percent(share(number - (picked ? 0 : 1), total)) }}
+          />
         </div>
+        <span className="text-sm tabular-nums text-[var(--muted)]">
+          Question {number} of {total}
+        </span>
+      </div>
 
-        {/* Progress bar */}
-        <div className="mb-6">
-          <div className="flex justify-between text-sm text-gray-400 mb-1">
-            <span>
-              {Object.keys(userAnswers).length} of {quizData.questions.length}{" "}
-              answered
-            </span>
-            <span>{progress}% complete</span>
-          </div>
-          <div className="w-full h-2 bg-gray-700 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-blue-600 transition-all duration-300 ease-out"
-              style={{ width: `${progress}%` }}
-            ></div>
-          </div>
-        </div>
-
-        {/* Question navigation */}
-        <div className="flex flex-wrap gap-2 mb-6">
-          {quizData.questions.map((q, idx) => (
-            <button
-              key={idx}
-              onClick={() => setCurrentQuestionIndex(idx)}
-              className={`w-8 h-8 flex items-center justify-center rounded-full text-sm font-medium transition
-                ${
-                  currentQuestionIndex === idx
-                    ? "bg-blue-600 text-white"
-                    : userAnswers[q.id]
-                    ? "bg-green-600/20 text-green-400 border border-green-600"
-                    : "bg-gray-800 text-gray-400 border border-gray-700"
-                }`}
-            >
-              {idx + 1}
-            </button>
-          ))}
-        </div>
-
-        <motion.div
-          key={currentQuestionIndex}
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -20 }}
-          className="bg-gray-800 p-6 rounded-lg shadow-lg"
+      <div key={number} className="lp-step mt-6">
+        <h2
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-xl font-bold leading-snug !outline-none [overflow-wrap:anywhere] sm:text-2xl"
         >
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-semibold">
-              Question {currentQuestionIndex + 1}
-            </h2>
-            <span className="text-sm text-gray-400">
-              {currentQuestionIndex + 1} of {quizData.questions.length}
-            </span>
-          </div>
-
-          <p className="text-lg mb-6">{currentQuestion.question}</p>
-
-          <div className="space-y-3 mb-8">
-            {currentQuestion.options.map((option, index) => (
-              <label
-                key={index}
-                className={`flex items-center p-3 rounded-lg cursor-pointer transition border hover:border-blue-500/50 ${
-                  userAnswers[currentQuestion.id] === option
-                    ? "bg-blue-600/20 border-blue-500"
-                    : "bg-gray-700/50 border-gray-700"
+          {item.question}
+        </h2>
+        {item.quote && <p className="mt-2 text-lg [overflow-wrap:anywhere]">“{item.quote}”</p>}
+        <div className="mt-5 grid gap-2.5 md:grid-cols-2">
+          {item.options.map((option) => {
+            const isRight = picked && option === item.answer;
+            const isWrong = picked === option && !right;
+            return (
+              <button
+                key={option}
+                type="button"
+                aria-disabled={Boolean(picked)}
+                onClick={() => !picked && onPick(option)}
+                className={`flex min-h-14 items-center justify-between gap-3 rounded-lg border-2 px-4 py-2.5 text-left font-medium transition-colors [overflow-wrap:anywhere] ${
+                  isRight
+                    ? "border-[var(--green)] bg-[var(--mint)]"
+                    : isWrong
+                    ? "border-[var(--coral)] bg-[#ffe6df]"
+                    : picked
+                    ? "border-[var(--line)] text-[var(--muted)]"
+                    : "cursor-pointer border-[var(--line)] hover:border-[var(--violet)]"
                 }`}
               >
-                <input
-                  type="radio"
-                  name={`question-${currentQuestion.id}`}
-                  value={option}
-                  checked={userAnswers[currentQuestion.id] === option}
-                  onChange={() =>
-                    handleAnswerSelect(currentQuestion.id, option)
-                  }
-                  className="mr-3"
-                />
-                <span
-                  className={`${
-                    userAnswers[currentQuestion.id] === option
-                      ? "text-white"
-                      : "text-gray-300"
-                  }`}
-                >
-                  {option}
-                </span>
-              </label>
-            ))}
-          </div>
-
-          <div className="mt-6 flex justify-between">
-            <button
-              onClick={handlePrevious}
-              disabled={currentQuestionIndex === 0}
-              className={`px-4 py-2 rounded-md text-sm font-medium transition flex items-center ${
-                currentQuestionIndex === 0
-                  ? "bg-gray-700 text-gray-500 cursor-not-allowed"
-                  : "bg-gray-700 hover:bg-gray-600 text-white"
-              }`}
-            >
-              <ChevronLeft className="w-4 h-4 mr-1" />
-              Previous
-            </button>
-
-            {currentQuestionIndex < quizData.questions.length - 1 ? (
-              <button
-                onClick={handleNext}
-                className="px-4 py-2 rounded-md text-sm font-medium transition flex items-center bg-blue-600 hover:bg-blue-700"
-              >
-                Next
-                <ChevronRight className="w-4 h-4 ml-1" />
+                <span className="min-w-0">{option}</span>
+                {isRight && <Check size={20} className="shrink-0" aria-label="Correct answer" />}
+                {isWrong && <X size={20} className="shrink-0" aria-label="Your answer" />}
               </button>
-            ) : (
-              <button
-                onClick={handleSubmit}
-                className="px-4 py-2 rounded-md text-sm font-medium transition bg-purple-600 hover:bg-purple-700"
-              >
-                Submit Quiz
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="mt-6 flex min-h-12 flex-wrap items-center justify-between gap-4">
+        <p aria-live="polite" className="min-w-0 max-w-xl flex-1 basis-64">
+          {picked && (
+            <>
+              <strong>{right ? "Correct." : "Not quite."}</strong> {item.why}
+            </>
+          )}
+        </p>
+        {picked && (
+          <button type="button" onClick={onNext} className="lp-btn lp-btn-main">
+            {number === total ? "See my score" : "Next question"}
+            <ArrowRight size={18} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </Panel>
+  );
+};
+
+const Results = ({ questions, answers, practice, name, roadmapId, onStart }) => {
+  const missed = questions.filter((q, i) => answers[i] !== q.answer);
+  const score = questions.length - missed.length;
+  const result = share(score, questions.length);
+
+  const download = async () => {
+    try {
+      await savePdf(`${name} practice questions`, [
+        { text: `Practice questions: ${name}`, size: 16, bold: true },
+        ...practice.map((question, i) => ({ text: `${i + 1}. ${question}` })),
+      ]);
+    } catch (error) {
+      console.error("Error making PDF:", error);
+      toast.error("We couldn’t make the PDF. Please try again.");
+    }
+  };
+
+  return (
+    <div className="lp-step space-y-10">
+      <div className="grid items-center gap-6 rounded-xl bg-[var(--mint)] p-6 sm:grid-cols-[1fr_auto] sm:p-8">
+        <div role="status">
+          <h2 className="text-3xl font-bold">
+            You got {score} of {questions.length} right
+          </h2>
+          <p className="mt-2 text-lg text-[var(--muted)]">
+            {result === 1
+              ? "Every answer correct. Well done!"
+              : result >= 0.7
+              ? "Good work. Look at the ones you missed below."
+              : "Go over the answers below, then have another try."}
+          </p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            {missed.length > 0 && (
+              <button type="button" onClick={() => onStart(missed)} className="lp-btn lp-btn-main">
+                <RotateCcw size={18} aria-hidden="true" /> Retry the ones I missed
               </button>
             )}
+            <Link
+              to={`/roadmap/${roadmapId}`}
+              className={`lp-btn ${missed.length ? "lp-btn-quiet" : "lp-btn-main"}`}
+            >
+              Back to my roadmap
+            </Link>
           </div>
-        </motion.div>
+        </div>
+        {/* The peas fill one after the other as the score goes up */}
+        <PodProgress
+          phases={[0, 1, 2].map((i) => Math.min(1, Math.max(0, result * 3 - i)))}
+          className="hidden h-44 w-44 sm:block"
+        />
+      </div>
+
+      {missed.length > 0 && (
+        <section>
+          <h2 className="text-2xl font-bold">Worth another look</h2>
+          <ul className="mt-4 space-y-3">
+            {questions.map((q, i) =>
+              answers[i] === q.answer ? null : (
+                <li key={i} className="rounded-xl border border-[var(--line)] bg-white p-5 [overflow-wrap:anywhere]">
+                  <p className="font-semibold">{q.quote ? `“${q.quote}”` : q.question}</p>
+                  <p className="mt-3 flex gap-2.5">
+                    <X size={19} className="mt-0.5 shrink-0 text-[#a8321a]" aria-label="You answered" />
+                    <span className="min-w-0">{answers[i]}</span>
+                  </p>
+                  <p className="mt-1.5 flex gap-2.5 font-semibold">
+                    <Check size={19} className="mt-0.5 shrink-0 text-[var(--green)]" aria-label="Correct answer" />
+                    <span className="min-w-0">{q.answer}</span>
+                  </p>
+                  {q.why && <p className="mt-2 text-[var(--muted)]">{q.why}</p>}
+                </li>
+              )
+            )}
+          </ul>
+        </section>
+      )}
+
+      {practice.length > 0 && (
+        <section>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-2xl font-bold">Practise in your own words</h2>
+              <p className="mt-1 text-[var(--muted)]">
+                Say or write your answers. Good before an exam or an interview.
+              </p>
+            </div>
+            <button type="button" onClick={download} className="lp-btn lp-btn-quiet">
+              <Download size={18} aria-hidden="true" /> Download PDF
+            </button>
+          </div>
+          <ol className="mt-4 divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] bg-white px-5">
+            {practice.map((question, i) => (
+              <li key={i} className="flex gap-3 py-3.5">
+                <span className="w-5 shrink-0 font-semibold tabular-nums text-[var(--violet)]">{i + 1}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{question}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+    </div>
+  );
+};
+
+const Quiz = ({ roadmap, phase, index, roadmapId }) => {
+  const { level, name } = splitPhase(phase.phaseName);
+  const [quiz, setQuiz] = useState(); // undefined while loading, null if there is none
+  const [questions, setQuestions] = useState([]);
+  const [answers, setAnswers] = useState([]);
+  const [current, setCurrent] = useState(0);
+  const saved = useRef(false);
+  const latest = useRef(0);
+
+  const start = (list) => {
+    setQuestions(list);
+    setAnswers([]);
+    setCurrent(0);
+    window.scrollTo(0, 0);
+  };
+
+  const load = useCallback(async () => {
+    const request = ++latest.current;
+    setQuiz(undefined);
+    const next = await loadQuiz(roadmap, phase);
+    if (request !== latest.current) return; // a newer request has taken over
+    setQuiz(next);
+    setQuestions(next?.questions ?? []);
+  }, [roadmap, phase]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const next = () => {
+    setCurrent(current + 1);
+    if (current + 1 < questions.length) return;
+    window.scrollTo(0, 0);
+    if (saved.current) return;
+    saved.current = true;
+    saveQuizDone(roadmapId, index).catch((error) => {
+      console.error("Error saving quiz:", error);
+      saved.current = false;
+      toast.error("Your quiz result wasn’t saved to your roadmap.");
+    });
+  };
+
+  const finished = questions.length > 0 && current === questions.length;
+
+  return (
+    <div className="max-w-4xl">
+      <h1 className="text-3xl font-bold leading-tight [overflow-wrap:anywhere] sm:text-4xl">{name}</h1>
+      <p className="mt-1 text-[var(--muted)]">{level ? `${level} quiz` : "Quiz"}</p>
+      <div className="mt-6">
+        {quiz === undefined ? (
+          <Loading label="Writing your questions" className="h-72" />
+        ) : !quiz ? (
+          <Panel role="alert">
+            <p className="font-semibold">We couldn’t write a quiz for this phase right now.</p>
+            <button type="button" onClick={load} className="lp-btn lp-btn-main mt-4">
+              Try again
+            </button>
+          </Panel>
+        ) : finished ? (
+          <Results
+            questions={questions}
+            answers={answers}
+            practice={quiz.practice}
+            name={name}
+            roadmapId={roadmapId}
+            onStart={start}
+          />
+        ) : (
+          <>
+            {quiz.simple && (
+              <p role="status" className="mb-4 rounded-lg bg-[var(--sun-pale)] px-4 py-3">
+                The AI quiz isn’t available right now, so this one uses the steps in your roadmap.
+              </p>
+            )}
+            <Question
+              item={questions[current]}
+              number={current + 1}
+              total={questions.length}
+              picked={answers[current]}
+              onPick={(option) => setAnswers([...answers, option])}
+              onNext={next}
+            />
+          </>
+        )}
       </div>
     </div>
   );
 };
+
+const TakeQuiz = () => (
+  <StudyPage>
+    {(study) => <Quiz key={`${study.roadmapId}-${study.index}`} {...study} />}
+  </StudyPage>
+);
 
 export default TakeQuiz;

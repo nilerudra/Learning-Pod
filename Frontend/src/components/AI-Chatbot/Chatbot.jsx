@@ -1,126 +1,220 @@
-import React, { useState } from "react";
-import { Send, X } from "lucide-react";
-import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import React, { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import { ArrowUp, RotateCcw, X } from "lucide-react";
+import Logo from "../Logo";
+import { askAI } from "../../utils/askAI";
+import "../ui.css";
+
+const IDEAS = [
+  "Explain compound interest simply",
+  "Help me plan 5 hours of study a week",
+  "Give me 3 quick questions on fractions",
+];
+
+const markdown = {
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
 
 const Chatbot = () => {
-  const [isOpen, setIsOpen] = useState(false);
+  const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
+  const [waiting, setWaiting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const inputRef = useRef(null);
+  const openerRef = useRef(null);
+  const logRef = useRef(null);
+  // Changes when a new chat starts, so a late answer to the old one is ignored
+  const chatId = useRef(0);
 
-  const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+  useEffect(() => {
+    const show = () => {
+      openerRef.current = document.activeElement;
+      setOpen(true);
+    };
+    window.addEventListener("open-chatbot", show);
+    return () => window.removeEventListener("open-chatbot", show);
+  }, []);
 
-  // Toggle Chatbox
-  const toggleChat = () => {
-    setIsOpen(!isOpen);
+  useEffect(() => {
+    if (open) inputRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    const log = logRef.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [messages, waiting, failed, open]);
+
+  const close = () => {
+    setOpen(false);
+    openerRef.current?.focus();
   };
 
-  // Handle Message Send
-  const sendMessage = async () => {
-    if (!input.trim()) return;
-
-    const newMessages = [...messages, { text: input, sender: "user" }];
-    setMessages(newMessages);
-    setInput("");
-
+  const ask = async (conversation) => {
+    const id = chatId.current;
+    setFailed(false);
+    setWaiting(true);
     try {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: input }] }],
-          }),
-        }
-      );
-      const data = await response.json();
-      const botReply =
-        data.candidates?.[0]?.content?.parts?.[0]?.text ||
-        "I couldn't understand.";
-
-      setMessages([...newMessages, { text: botReply, sender: "bot" }]);
+      const text = await askAI(conversation);
+      if (id === chatId.current) setMessages([...conversation, { from: "ai", text }]);
     } catch (error) {
       console.error("Error fetching AI response:", error);
-      setMessages([
-        ...newMessages,
-        { text: "Error connecting to AI.", sender: "bot" },
-      ]);
+      if (id === chatId.current) setFailed(true);
+    } finally {
+      if (id === chatId.current) setWaiting(false);
     }
   };
 
+  const send = (text) => {
+    const question = text.trim();
+    if (!question || waiting) return;
+    // Replace a question that never got an answer, so turns keep alternating
+    const answered = failed ? messages.slice(0, -1) : messages;
+    const conversation = [...answered, { from: "user", text: question }];
+    setMessages(conversation);
+    setInput("");
+    ask(conversation);
+  };
+
+  const startOver = () => {
+    chatId.current += 1;
+    setMessages([]);
+    setWaiting(false);
+    setFailed(false);
+    inputRef.current?.focus();
+  };
+
+  const iconButton =
+    "grid h-11 w-11 cursor-pointer place-items-center rounded-lg hover:bg-white/60";
+
+  if (!open) return null;
+
   return (
-    <>
-      {/* Floating Chat Button */}
+    <section
+      aria-label="AI chatbot"
+      onKeyDown={(event) => event.key === "Escape" && close()}
+      className="ui fixed z-[990] flex flex-col overflow-hidden rounded-xl border border-[var(--line)] bg-white shadow-[0_30px_70px_-25px_rgba(21,50,44,0.55)] max-sm:inset-x-2 bottom-[calc(var(--shell-bottom)+0.5rem)] max-sm:top-[calc(var(--shell-top)+0.5rem)] sm:right-4 sm:h-[min(36rem,calc(100dvh-var(--shell-top)-var(--shell-bottom)-1rem))] sm:w-[25rem]"
+    >
+      <header className="flex items-center gap-3 bg-[var(--mint)] py-2 pl-4 pr-2">
+        <Logo size={32} />
+        <h2 className="flex-1 text-lg font-bold">AI chatbot</h2>
+        {messages.length > 0 && (
+          <button type="button" onClick={startOver} aria-label="Start a new chat" title="Start a new chat" className={iconButton}>
+            <RotateCcw size={18} />
+          </button>
+        )}
+        <button type="button" onClick={close} aria-label="Close chat" title="Close chat" className={iconButton}>
+          <X size={21} />
+        </button>
+      </header>
 
-      <DotLottieReact
-        src="https://lottie.host/3aeba8c6-e450-45a2-9279-96341ee23082/0gxfq4zpX5.lottie"
-        loop
-        autoplay
-        style={{
-          width: "60px",
-          height: "60px",
-          margin: "0",
-          padding: "0",
-          right: "5px",
-          bottom: "5px",
-          position: "fixed",
-          cursor: "pointer",
-        }} // Adjust size here
-        onClick={toggleChat}
-      />
+      <div ref={logRef} role="log" className="flex-1 space-y-3 overflow-y-auto p-4">
+        {messages.length === 0 && (
+          <div className="flex min-h-full flex-col justify-end">
+            <p className="lp-display text-2xl font-bold">What are you stuck on?</p>
+            <p className="mt-1 text-[var(--muted)]">
+              Ask about any subject, or start with one of these.
+            </p>
+            <ul className="mt-4 space-y-2">
+              {IDEAS.map((idea) => (
+                <li key={idea}>
+                  <button
+                    type="button"
+                    onClick={() => send(idea)}
+                    className="min-h-11 w-full cursor-pointer rounded-lg bg-[var(--violet-pale)] px-4 py-2 text-left font-medium hover:bg-[#d8cdff]"
+                  >
+                    {idea}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
-      {/* Chat Popup */}
-      {isOpen && (
-        <div className="fixed bottom-20 right-6 w-96 bg-gradient-to-br from-[#111827] via-[#1f2937] to-[#0f172a] border border-gray-700 shadow-xl rounded-2xl p-4 z-[1000] backdrop-blur-lg text-gray-200 animate-fadeIn">
-          {/* Chat Header */}
-          <div className="flex justify-between items-center border-b border-gray-700 pb-2">
-            <h2 className="text-lg font-semibold bg-gradient-to-r from-purple-400 via-violet-400 to-blue-400 bg-clip-text text-transparent">
-              AI Chatbot 🤖
-            </h2>
-            <button
-              onClick={toggleChat}
-              className="text-gray-400 hover:text-red-500 transition-all"
+        {messages.map(({ from, text }, i) =>
+          from === "user" ? (
+            <p
+              key={i}
+              className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap rounded-lg rounded-br-sm bg-[var(--violet)] px-4 py-2.5 text-white [overflow-wrap:anywhere]"
             >
-              <X size={20} />
+              {text}
+            </p>
+          ) : (
+            <div
+              key={i}
+              className="ai-answer w-fit max-w-[92%] rounded-lg rounded-bl-sm bg-[var(--mint)] px-4 py-2.5 [overflow-wrap:anywhere]"
+            >
+              <ReactMarkdown components={markdown}>{text}</ReactMarkdown>
+            </div>
+          )
+        )}
+
+        {waiting && (
+          <p className="w-fit rounded-lg rounded-bl-sm bg-[var(--mint)] px-4 py-3">
+            <span className="sr-only">Writing an answer</span>
+            <span className="lp-typing" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+          </p>
+        )}
+
+        {failed && (
+          <div className="rounded-lg bg-[#ffe6df] px-4 py-3">
+            <p>The chatbot isn’t available right now. Your question is still here.</p>
+            <button
+              type="button"
+              onClick={() => ask(messages)}
+              className="min-h-11 cursor-pointer font-semibold underline underline-offset-4"
+            >
+              Try again
             </button>
           </div>
+        )}
+      </div>
 
-          {/* Chat Messages */}
-          <div className="h-64 overflow-y-auto space-y-3 mt-3 p-2 custom-scrollbar">
-            {messages.map((msg, index) => (
-              <div
-                key={index}
-                className={`p-2 px-3 rounded-lg text-sm max-w-[80%] break-words ${
-                  msg.sender === "user"
-                    ? "bg-gradient-to-r from-purple-600 to-blue-600 text-white ml-auto"
-                    : "bg-gray-700/80 text-gray-100"
-                }`}
-              >
-                {msg.text}
-              </div>
-            ))}
-          </div>
-
-          {/* Chat Input */}
-          <div className="flex items-center mt-3 border-t border-gray-700 pt-2">
-            <input
-              type="text"
-              className="w-full bg-[#0f172a] border border-gray-700 text-gray-200 rounded-lg p-2 outline-none focus:ring-2 focus:ring-violet-500 transition-all"
-              placeholder="Ask something..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && sendMessage()}
-            />
-            <button
-              onClick={sendMessage}
-              className="ml-2 bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500 hover:opacity-80 transition-all p-2 rounded-lg"
-            >
-              <Send size={18} className="text-white" />
-            </button>
-          </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          send(input);
+        }}
+        className="border-t border-[var(--line)] p-3"
+      >
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                send(input);
+              }
+            }}
+            aria-label="Your question"
+            placeholder="Type your question"
+            className="field-sizing-content max-h-32 min-h-12 w-full min-w-0 resize-none rounded-lg border-[1.5px] border-[#7d968d] px-3.5 py-2.5 placeholder:text-[var(--muted)]"
+          />
+          <button
+            type="submit"
+            disabled={waiting || !input.trim()}
+            aria-label="Send"
+            className="grid h-12 w-12 shrink-0 cursor-pointer place-items-center rounded-lg bg-[var(--violet)] text-white transition-colors hover:bg-[#5230cc] disabled:cursor-not-allowed disabled:bg-[var(--violet-pale)] disabled:text-[var(--muted)]"
+          >
+            <ArrowUp size={21} />
+          </button>
         </div>
-      )}
-    </>
+        <p className="mt-2 text-xs text-[var(--muted)]">
+          AI can make mistakes, so check anything important.
+        </p>
+      </form>
+    </section>
   );
 };
 

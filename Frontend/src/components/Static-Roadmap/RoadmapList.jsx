@@ -1,429 +1,136 @@
 import React, { useState } from "react";
-import { motion } from "framer-motion";
-import axios from "axios";
-import { sub } from "framer-motion/client";
-import { useNavigate } from "react-router-dom";
-import WORLD_FIELDS from "../../../fields.json";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
+import {
+  ArrowRight,
+  Atom,
+  BookOpen,
+  Briefcase,
+  Cog,
+  HeartPulse,
+  House,
+  Leaf,
+  Megaphone,
+  Palette,
+  Scale,
+  Search,
+  Users,
+} from "lucide-react";
+import FIELDS from "../../../fields.json";
+import FieldView from "./FieldView";
+import "../ui.css";
 
-// const WORLD_FIELDS = [
-//   // Natural Sciences
-//   {
-//     category: "Natural Sciences",
-//     fields: [
-//       "Physics",
-//       "Chemistry",
-//       "Biology",
-//       "Astronomy",
-//       "Geology",
-//       "Ecology",
-//       "Environmental Science",
-//       "Marine Biology",
-//       "Zoology",
-//       "Botany",
-//       "Paleontology",
-//       "Meteorology",
-//       "Oceanography",
-//     ],
-//   },
+// Icon and colour for each category in fields.json
+const LOOKS = {
+  "Everyday Skills": [House, "var(--sun)"],
+  "Natural Sciences": [Atom, "var(--sky)"],
+  "Social Sciences": [Users, "#ffd9cd"],
+  Humanities: [BookOpen, "var(--violet-pale)"],
+  "Engineering and Technology": [Cog, "var(--mint)"],
+  "Medical Sciences": [HeartPulse, "#ffd9cd"],
+  Arts: [Palette, "var(--sun)"],
+  "Business and Management": [Briefcase, "var(--sky)"],
+  "Environmental and Sustainability": [Leaf, "var(--mint)"],
+  "Law and Legal Studies": [Scale, "var(--violet-pale)"],
+  "Communication and Media": [Megaphone, "var(--sun)"],
+};
 
-//   // Social Sciences
-//   {
-//     category: "Social Sciences",
-//     fields: [
-//       "Anthropology",
-//       "Sociology",
-//       "Psychology",
-//       "Economics",
-//       "Political Science",
-//       "Archaeology",
-//       "Geography",
-//       "Linguistics",
-//       "Criminology",
-//       "Ethnography",
-//       "Demography",
-//       "International Relations",
-//     ],
-//   },
+const fieldLink = (field) => `/roadmap-list?field=${encodeURIComponent(field)}`;
 
-//   // Humanities
-//   {
-//     category: "Humanities",
-//     fields: [
-//       "Philosophy",
-//       "History",
-//       "Literature",
-//       "Art History",
-//       "Religious Studies",
-//       "Cultural Studies",
-//       "Comparative Literature",
-//       "Musicology",
-//       "Theatre Studies",
-//       "Film Studies",
-//       "Classics",
-//       "Theology",
-//     ],
-//   },
+const Browse = () => {
+  const [search, setSearch] = useState("");
+  const typed = search.trim();
+  const query = typed.toLowerCase();
 
-//   // Engineering and Technology
-//   {
-//     category: "Engineering and Technology",
-//     fields: [
-//       "Computer Science",
-//       "Mechanical Engineering",
-//       "Electrical Engineering",
-//       "Civil Engineering",
-//       "Chemical Engineering",
-//       "Aerospace Engineering",
-//       "Robotics",
-//       "Artificial Intelligence",
-//       "Data Science",
-//       "Biotechnology",
-//       "Nanotechnology",
-//       "Software Engineering",
-//       "Cybersecurity",
-//     ],
-//   },
-
-//   // Medical Sciences
-//   {
-//     category: "Medical Sciences",
-//     fields: [
-//       "Medicine",
-//       "Neuroscience",
-//       "Pharmacology",
-//       "Dentistry",
-//       "Veterinary Science",
-//       "Genetics",
-//       "Immunology",
-//       "Epidemiology",
-//       "Public Health",
-//       "Biomedical Engineering",
-//       "Oncology",
-//       "Psychiatry",
-//       "Pediatrics",
-//     ],
-//   },
-
-//   // Arts
-//   {
-//     category: "Arts",
-//     fields: [
-//       "Visual Arts",
-//       "Performing Arts",
-//       "Graphic Design",
-//       "Architecture",
-//       "Music Composition",
-//       "Sculpture",
-//       "Photography",
-//       "Digital Art",
-//       "Animation",
-//       "Fashion Design",
-//       "Industrial Design",
-//       "Interior Design",
-//     ],
-//   },
-
-//   // Business and Management
-//   {
-//     category: "Business and Management",
-//     fields: [
-//       "Business Administration",
-//       "Marketing",
-//       "Finance",
-//       "Accounting",
-//       "Entrepreneurship",
-//       "International Business",
-//       "Supply Chain Management",
-//       "Human Resources",
-//       "Management Consulting",
-//       "Business Analytics",
-//       "Organizational Behavior",
-//       "Strategic Management",
-//     ],
-//   },
-
-//   // Environmental and Sustainability
-//   {
-//     category: "Environmental and Sustainability",
-//     fields: [
-//       "Sustainable Development",
-//       "Environmental Engineering",
-//       "Climate Science",
-//       "Conservation Biology",
-//       "Renewable Energy",
-//       "Urban Planning",
-//       "Environmental Policy",
-//       "Waste Management",
-//       "Green Technology",
-//       "Ecological Economics",
-//       "Environmental Education",
-//     ],
-//   },
-
-//   // Law and Legal Studies
-//   {
-//     category: "Law and Legal Studies",
-//     fields: [
-//       "Constitutional Law",
-//       "International Law",
-//       "Criminal Law",
-//       "Corporate Law",
-//       "Human Rights Law",
-//       "Environmental Law",
-//       "Intellectual Property Law",
-//       "Maritime Law",
-//       "Tax Law",
-//       "Labor Law",
-//       "Comparative Law",
-//     ],
-//   },
-
-//   // Communication and Media
-//   {
-//     category: "Communication and Media",
-//     fields: [
-//       "Journalism",
-//       "Mass Communication",
-//       "Media Studies",
-//       "Public Relations",
-//       "Digital Media",
-//       "Broadcasting",
-//       "Advertising",
-//       "Communication Design",
-//       "Social Media Strategy",
-//       "Content Creation",
-//       "Multimedia Journalism",
-//     ],
-//   },
-// ];
-
-const RoadmapList = () => {
-  const [selectedField, setSelectedField] = useState(null);
-  const [subFields, setSubFields] = useState([]);
-  const [selectedSubField, setSelectedSubField] = useState(null);
-  const [roadmap, setRoadmap] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [cache, setCache] = useState({});
-  const navigate = useNavigate();
-
-  const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
-
-  // Function to fetch subfields from Gemini API
-  const fetchSubFields = async (field) => {
-    if (cache[field]) {
-      setSubFields(cache[field]); // Use cached data
-      return;
-    }
-
-    setSelectedField(field);
-    setSubFields([]);
-    setSelectedSubField(null);
-    setRoadmap("");
-
-    try {
-      const response = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`,
-        {
-          contents: [
-            {
-              parts: [
-                {
-                  text: `List the major subfields of ${field}. Only return a comma-separated list without explanations.`,
-                },
-              ],
-            },
-          ],
-        }
-      );
-
-      const subFieldsText =
-        response.data.candidates[0]?.content.parts[0]?.text || "";
-      setSubFields(subFieldsText.split(",").map((s) => s.trim()));
-
-      console.log(subFieldsText);
-    } catch (error) {
-      console.error("Error fetching subfields:", error);
-      setSubFields(["Error fetching subfields. Try again."]);
-    }
-  };
-
-  const goBack = () => {
-    setSelectedField(null);
-    setSubFields([]);
-  };
-
-  // Function to fetch roadmap for a subfield
-  const fetchRoadmap = async (subField) => {
-    console.log(subField);
-    setLoading(true);
-    setSelectedSubField(subField);
-    setRoadmap("");
-
-    try {
-      const response = await axios.post(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${API_KEY}`,
-        {
-          contents: [
-            {
-              parts: [
-                {
-                  text: `You are an AI-based personalized learning path generator. Your task is to generate a **career roadmap** for ${subField} in the tech industry.
-  
-  ## Output Format:
-  The response **must** be in valid **JSON format**, following this structure:
-  
-  {
-  "subfield": "Classical Mechanics",
-  "roadmap": {
-    "title": "Career Roadmap for Classical Mechanics in the Tech Industry",
-    "overview": "This roadmap outlines a step-by-step guide to leveraging a strong understanding of Classical Mechanics for a successful tech career.",
-    "phases": [
-      {
-        "phaseName": "Phase 1: Foundational Knowledge (0-6 months)",
-        "description": "Build a solid understanding of core classical mechanics principles and relevant mathematical tools.",
-        "actionableSteps": [
-          "Complete a comprehensive introductory course in Classical Mechanics.",
-          "Master linear algebra, calculus, and differential equations.",
-          "Develop proficiency in numerical methods and scientific computing.",
-          "Familiarize yourself with Lagrangian and Hamiltonian mechanics."
-        ]
-      },
-      {
-        "phaseName": "Phase 2: Specialized Application (6-12 months)",
-        "description": "Focus on a specific area of application within the tech industry where classical mechanics is crucial.",
-        "actionableSteps": [
-          "Choose a specialization: Robotics, Game Physics, Computer Graphics, etc.",
-          "Take specialized courses related to the chosen area.",
-          "Develop a portfolio of projects.",
-          "Learn relevant software and tools (e.g., Unity, Unreal, Gazebo)."
-        ]
-      },
-      {
-        "phaseName": "Phase 3: Advanced Skills & Industry Experience (12-24 months)",
-        "description": "Gain advanced skills and practical experience through internships, projects, or further education.",
-        "actionableSteps": [
-          "Seek internships or entry-level positions.",
-          "Contribute to open-source projects.",
-          "Network with professionals in the industry.",
-          "Consider pursuing a Master's degree.",
-          "Develop strong communication and teamwork skills."
-        ]
-      },
-      {
-        "phaseName": "Phase 4: Career Advancement (24+ months)",
-        "description": "Continuously learn and advance your career based on your chosen specialization and industry trends.",
-        "actionableSteps": [
-          "Stay updated with the latest advancements.",
-          "Seek leadership and mentorship opportunities.",
-          "Develop specialized skills in areas like real-time rendering or AI-driven simulations.",
-          "Pursue further education or certifications."
-        ]
-      }
-    ]
-  }
-}
-ai should follow this type of json form only in my response 
-  }`,
-                },
-              ],
-            },
-          ],
-        }
-      );
-
-      // Extract response text
-      let roadmapText =
-        response.data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-
-      // Clean possible invalid JSON
-      roadmapText = roadmapText.replace(/```json|```/g, "").trim();
-
-      console.log("Raw AI Response:", roadmapText);
-
-      // Parse response JSON safely
-      let roadmapJSON;
-      try {
-        roadmapJSON = JSON.parse(roadmapText);
-      } catch (error) {
-        console.error("Error parsing JSON:", error);
-        roadmapJSON = {
-          roadmap: { overview: "Invalid response format.", phases: [] },
-        };
-      }
-
-      // Set roadmap and navigate
-      setRoadmap(roadmapJSON);
-      navigate("/static-roadmap", { state: { roadmap: roadmapJSON } });
-    } catch (error) {
-      console.error("Error fetching roadmap:", error);
-      setRoadmap({
-        roadmap: { overview: "Failed to generate roadmap.", phases: [] },
-      });
-    }
-
-    setLoading(false);
-  };
+  const shown = FIELDS.map(({ category, fields }) => ({
+    category,
+    // A matching category name shows everything in it
+    fields: category.toLowerCase().includes(query)
+      ? fields
+      : fields.filter((field) => field.toLowerCase().includes(query)),
+  })).filter(({ fields }) => fields.length > 0);
+  const exact = FIELDS.some(({ fields }) => fields.some((f) => f.toLowerCase() === query));
 
   return (
-    <div className="min-h-screen bg-transparent p-6 dark:text-black">
-      <div className="max-w-7xl mx-auto">
-        <h1 className="text-4xl font-bold mb-12 text-center bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500  bg-clip-text text-transparent">
-          World Fields Explorer
-        </h1>
+    <>
+      <h1 className="text-3xl font-bold sm:text-4xl">What would you like to learn?</h1>
+      <p className="mt-2 text-[var(--muted)]">
+        Pick a field to look inside, or type anything you’re curious about.
+      </p>
+      <div className="relative mt-6 max-w-xl">
+        <Search
+          size={20}
+          className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]"
+          aria-hidden="true"
+        />
+        <input
+          type="search"
+          aria-label="Search fields"
+          placeholder="Try baking, psychology or robotics"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          className="lp-input !min-h-13 !pl-12"
+        />
+      </div>
 
-        {/* If a field is selected, show subfields */}
-        {selectedField ? (
-          <div>
-            <h2 className="text-2xl font-semibold mb-6 bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500  bg-clip-text text-transparent">
-              {selectedField} - Subfields
-            </h2>
-            <button
-              onClick={goBack}
-              className="mb-4 px-4 py-2 bg-gray-300 bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500  bg-clip-text text-transparent rounded-md"
+      {typed && !exact && (
+        <Link
+          to={fieldLink(typed)}
+          className="mt-4 inline-flex min-h-11 items-center gap-2 font-semibold text-[var(--violet)] hover:underline"
+        >
+          <span className="[overflow-wrap:anywhere]">Learn about “{typed}”</span>
+          <ArrowRight size={18} className="shrink-0" aria-hidden="true" />
+        </Link>
+      )}
+
+      <div className="mt-6 gap-5 lg:columns-2">
+        {shown.map(({ category, fields }) => {
+          const [Icon, color] = LOOKS[category] ?? [BookOpen, "var(--mint)"];
+          return (
+            <section
+              key={category}
+              className="mb-5 break-inside-avoid rounded-xl border border-[var(--line)] bg-white p-5"
             >
-              ← Back
-            </button>
-            <div className="grid md:grid-cols-4 sm:grid-cols-3 grid-cols-2 gap-4">
-              {subFields.map((sub, index) => (
-                <motion.div
-                  key={index}
-                  onClick={() => fetchRoadmap(sub)}
-                  whileHover={{ scale: 1.05 }}
-                  className="bg-white rounded-lg shadow-md p-4 text-center hover:shadow-lg transition-all cursor-pointer hover:bg-blue-50"
+              <h2 className="flex items-center gap-3 text-xl font-bold">
+                <span
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-lg"
+                  style={{ background: color }}
                 >
-                  {sub}
-                </motion.div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          // Show fields list if no field is selected
-          WORLD_FIELDS.map((category, categoryIndex) => (
-            <motion.div
-              key={categoryIndex}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: categoryIndex * 0.2, duration: 0.5 }}
-              className="mb-12"
-            >
-              <h2 className="text-2xl font-semibold mb-6 border-b pb-2 bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500  bg-clip-text text-transparent">
-                {category.category}
+                  <Icon size={21} aria-hidden="true" />
+                </span>
+                {category}
               </h2>
-              <div className="grid md:grid-cols-4 sm:grid-cols-3 grid-cols-2 gap-4">
-                {category.fields.map((field, fieldIndex) => (
-                  <motion.div
-                    key={fieldIndex}
-                    whileHover={{ scale: 1.05 }}
-                    onClick={() => fetchSubFields(field)}
-                    className="bg-white rounded-lg shadow-md p-4 text-center hover:shadow-lg transition-all cursor-pointer hover:bg-blue-50"
-                  >
-                    {field}
-                  </motion.div>
+              <ul className="mt-4 flex flex-wrap gap-2">
+                {fields.map((field) => (
+                  <li key={field}>
+                    <Link
+                      to={fieldLink(field)}
+                      className="inline-flex min-h-11 items-center rounded-lg bg-[#eef6f1] px-3.5 py-1.5 font-medium transition-colors hover:bg-[var(--violet)] hover:text-white"
+                    >
+                      {field}
+                    </Link>
+                  </li>
                 ))}
-              </div>
-            </motion.div>
-          ))
-        )}
+              </ul>
+            </section>
+          );
+        })}
+      </div>
+    </>
+  );
+};
+
+const RoadmapList = () => {
+  // The open field lives in the address, so refresh and the back button work
+  const [params] = useSearchParams();
+  const field = params.get("field")?.trim();
+
+  if (!localStorage.getItem("userId")) return <Navigate to="/" replace />;
+
+  return (
+    // -m-5 cancels the padding of .content so the background fills the page
+    <div className="ui -m-5 app-page bg-[#f5faf7] px-4 pb-28 pt-10 sm:px-8">
+      <div className="mx-auto max-w-6xl">
+        {field ? <FieldView key={field} field={field} /> : <Browse />}
       </div>
     </div>
   );

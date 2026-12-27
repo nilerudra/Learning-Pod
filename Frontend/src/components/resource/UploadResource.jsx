@@ -1,80 +1,59 @@
 import React, { useState } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
-import "./UploadResource.css";
+import { domain } from "../../utils/domain";
+import { Field, FormError, Panel } from "../forms/Fields";
 
 const UploadResource = ({ podId, onUploadSuccess }) => {
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [resourceName, setResourceName] = useState("");
-  const [message, setMessage] = useState("");
-  const [isUploading, setIsUploading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
 
-  const handleFileChange = (event) => {
-    setSelectedFile(event.target.files[0]);
-  };
+  const upload = async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const body = new FormData(form);
+    body.append("uploaded_by", localStorage.getItem("userId"));
+    body.append("podId", podId);
 
-  const handleResourceNameChange = (event) => {
-    setResourceName(event.target.value);
-  };
-
-  const handleUpload = async () => {
-    if (!selectedFile || !resourceName) {
-      alert("Please complete all fields and select a file.");
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append("file", selectedFile);
-    formData.append("resource_name", resourceName);
-    formData.append("uploaded_by", localStorage.getItem("userId"));
-    formData.append("podId", podId);
-
-    setIsUploading(true);
-    setMessage("");
-
+    setSending(true);
+    setFailed(false);
     try {
-      const response = await axios.post(
-        `https://learning-pod-e3wo.onrender.com/resource-share`,
-        formData,
-        {
-          headers: {
-            "Content-Type": "multipart/form-data",
-          },
-        }
-      );
-      setMessage(`Success: ${response.data.message}`);
-      toast.success("Resource uploaded successfully!");
-      onUploadSuccess(); // Notify parent component of successful upload
+      await axios.post(`${domain}/resource-share`, body);
+      toast.success("File added");
+      form.reset();
+      onUploadSuccess();
     } catch (error) {
       console.error("Error uploading file:", error);
-      setMessage(
-        `Error: ${error.response ? error.response.data.message : error.message}`
-      );
+      setFailed(true);
     } finally {
-      setIsUploading(false);
+      setSending(false);
     }
   };
 
   return (
-    <>
-      <h2>Upload Resource</h2>
-      <input
-        type="text"
-        placeholder="Resource Name"
-        value={resourceName}
-        onChange={handleResourceNameChange}
-        className="input-field"
-      />
-      <input type="file" onChange={handleFileChange} className="file-input" />
-      <button
-        onClick={handleUpload}
-        className="upload-button"
-        disabled={isUploading}
-      >
-        {isUploading ? "Uploading..." : "Upload"}
+    <Panel as="form" onSubmit={upload} className="space-y-5">
+      <div>
+        <h2 className="text-xl font-bold">Add a file</h2>
+        <p className="mt-1 text-[var(--muted)]">AI reads it and picks a folder for it.</p>
+      </div>
+      <Field label="Name">
+        <input
+          name="resource_name"
+          className="lp-input"
+          placeholder="For example, Bread notes"
+          pattern=".*\S.*"
+          title="Please enter a name"
+          required
+        />
+      </Field>
+      <Field label="File">
+        <input name="file" type="file" className="lp-input" required />
+      </Field>
+      {failed && <FormError>We couldn’t add the file. Please try again.</FormError>}
+      <button type="submit" disabled={sending} className="lp-btn lp-btn-main">
+        {sending ? "Adding…" : "Add file"}
       </button>
-      {message && <p className="message">{message}</p>}
-    </>
+    </Panel>
   );
 };
 

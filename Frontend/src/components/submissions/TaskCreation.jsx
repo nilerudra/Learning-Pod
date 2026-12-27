@@ -1,133 +1,151 @@
-import React, { useEffect, useState } from "react";
-import "./TaskCreation.css";
+import React, { useCallback, useEffect, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import axios from "axios";
+import { toast } from "react-toastify";
+import { domain } from "../../utils/domain";
+import { useUserPods } from "../../utils/pods";
+import { LoadError, Loading } from "../dashboard/States";
+import { Field, FormError, FormPage, Panel } from "../forms/Fields";
 
 function TaskCreation() {
-  const [task, setTask] = useState({ title: "", description: "" });
-  const [tasks, setTasks] = useState([]);
-  const [error, setError] = useState("");
+  const userId = localStorage.getItem("userId");
+  const [params] = useSearchParams();
+  const { pods, failed: podsFailed, load: loadPods } = useUserPods(userId);
+  // Only the person who created a pod can set tasks for it
+  const ownPods = pods?.filter((pod) => pod.created_by === userId);
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setTask({
-      ...task,
-      [name]: value,
-    });
-  };
+  const [podId, setPodId] = useState(params.get("pod") ?? "");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [tasks, setTasks] = useState(null);
+  const [tasksFailed, setTasksFailed] = useState(false);
 
-  const createTask = async () => {
+  const loadTasks = useCallback(async () => {
+    setTasksFailed(false);
     try {
-      const response = await fetch(
-        "https://learning-pod-e3wo.onrender.com/tasks/create",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            taskName: task.title,
-            taskDescription: task.description,
-            createdBy: localStorage.getItem("userId"),
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error("Network response was not ok");
-      }
-
-      const data = await response.json();
-      console.log("Task created successfully:", data);
+      const { data } = await axios.get(`${domain}/tasks/user/${userId}`);
+      setTasks(data);
+      return data;
     } catch (error) {
-      console.error("Error creating task:", error);
+      console.error("Error fetching tasks:", error);
+      setTasksFailed(true);
+      return null;
     }
-  };
+  }, [userId]);
 
   useEffect(() => {
-    const fetchTasks = async () => {
-      try {
-        const response = await axios.get(
-          `https://learning-pod-e3wo.onrender.com/tasks/user/${localStorage.getItem(
-            "userIdd"
-          )}`
-        );
-        console.log(response);
-        setTasks(response.data); // Store the fetched tasks in state
-      } catch (error) {
-        setError("Error fetching tasks");
-        console.error("Error fetching tasks:", error);
-      }
-    };
+    if (userId) loadTasks();
+  }, [userId, loadTasks]);
 
-    // Call the fetch function when the component mounts
-    fetchTasks();
-  }, [localStorage.getItem("userId")]); // The effect will re-run if userId changes
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    if (task.title.trim() === "") {
-      setError("Task title is required.");
-      return;
+  const create = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    setFailed(false);
+    const before = tasks?.length;
+    let saved = true;
+    try {
+      await axios.post(`${domain}/tasks/create`, {
+        taskName: title.trim(),
+        taskDescription: description.trim(),
+        createdBy: userId,
+        podId,
+      });
+    } catch (error) {
+      console.error("Error creating task:", error);
+      saved = false;
     }
+    // The server can save a task and still answer with an error, so check the list
+    const latest = await loadTasks();
+    if (!saved && latest && before !== undefined) saved = latest.length > before;
 
-    setTasks([...tasks, task]);
-    setTask({ title: "", description: "", dueDate: "" });
-    setError("");
-
-    createTask();
+    if (saved) {
+      toast.success("Task added");
+      setTitle("");
+      setDescription("");
+    } else {
+      setFailed(true);
+    }
+    setSaving(false);
   };
 
   return (
-    <div className="task-container">
-      <h1>Create Task</h1>
+    <FormPage title="Set a task" intro="Give your pod something to work on.">
+      {podsFailed ? (
+        <LoadError what="your pods" onRetry={loadPods} />
+      ) : !pods ? (
+        <Loading label="Loading your pods" className="h-60" />
+      ) : ownPods.length === 0 ? (
+        <Panel>
+          <p className="text-lg font-semibold">You can set tasks in pods you created.</p>
+          <p className="mt-1 text-[var(--muted)]">You haven’t created one yet.</p>
+          <Link to="/create-pod" className="lp-btn lp-btn-main mt-5">
+            Create a pod
+          </Link>
+        </Panel>
+      ) : (
+        <Panel as="form" onSubmit={create} className="space-y-6">
+          <Field label="Pod">
+            <select
+              className="lp-input"
+              value={podId}
+              onChange={(e) => setPodId(e.target.value)}
+              required
+            >
+              <option value="">Choose a pod</option>
+              {ownPods.map((pod) => (
+                <option key={pod._id} value={pod._id}>
+                  {pod.pod_name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Task title">
+            <input
+              className="lp-input"
+              placeholder="For example, Bake your first loaf"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              pattern=".*\S.*"
+              title="Please enter a title"
+              required
+            />
+          </Field>
+          <Field label="What should people do?">
+            <textarea
+              rows={4}
+              className="lp-input"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              required
+            />
+          </Field>
+          {failed && <FormError>We couldn’t add the task. Please try again.</FormError>}
+          <button type="submit" disabled={saving} className="lp-btn lp-btn-main">
+            {saving ? "Adding…" : "Add task"}
+          </button>
+        </Panel>
+      )}
 
-      {/* Task Form */}
-      <form onSubmit={handleSubmit} className="task-form">
-        <div>
-          <label>Task Title:</label>
-          <input
-            type="text"
-            name="title"
-            value={task.title}
-            onChange={handleChange}
-            placeholder="Enter task title"
-          />
-        </div>
-
-        <div>
-          <label>Description:</label>
-          <textarea
-            name="description"
-            value={task.description}
-            onChange={handleChange}
-            placeholder="Enter task description"
-          />
-        </div>
-
-        {error && <p className="error-message">{error}</p>}
-
-        <button type="submit" className="add-task-btn">
-          Add Task
-        </button>
-      </form>
-
-      {/* Task List */}
-      <div className="task-list">
-        <h2>Task List</h2>
-        {tasks.length === 0 ? (
-          <p>No tasks added yet.</p>
-        ) : (
-          <ul>
-            {tasks.map((task, index) => (
-              <li key={index}>
-                <strong>{task.taskName}</strong>
-                <small>{task.taskDescription}</small>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
+      <h2 className="mb-3 mt-10 text-2xl font-bold">Tasks you’ve set</h2>
+      {tasksFailed ? (
+        <LoadError what="your tasks" onRetry={loadTasks} />
+      ) : !tasks ? (
+        <Loading label="Loading your tasks" className="h-24" />
+      ) : tasks.length === 0 ? (
+        <p className="text-[var(--muted)]">None yet.</p>
+      ) : (
+        <ul className="divide-y divide-[var(--line)] rounded-xl border border-[var(--line)] bg-white">
+          {[...tasks].reverse().map((task) => (
+            <li key={task._id} className="px-5 py-4 [overflow-wrap:anywhere]">
+              <p className="font-semibold">{task.taskName}</p>
+              <p className="mt-0.5 whitespace-pre-wrap text-[var(--muted)]">{task.taskDescription}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </FormPage>
   );
 }
 

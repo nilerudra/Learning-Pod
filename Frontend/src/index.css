@@ -1,1 +1,10 @@
 @import "tailwindcss";
+
+
+/* Hide scrollbars across the whole site. Scrolling itself still works. */
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}

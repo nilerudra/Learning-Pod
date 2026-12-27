@@ -1,133 +1,87 @@
 import React, { useState } from "react";
 import axios from "axios";
-import { apiGeneral } from "../../utils/urls";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
+import { apiGeneral } from "../../utils/urls";
+import { getStoredUser } from "../../utils/session";
+import { Choices, Field, FormError, FormPage, Panel } from "../forms/Fields";
+
+const PRIVACY = [
+  ["public", "Public: anyone can find and join it"],
+  ["private", "Private: only people with the code"],
+];
 
 function CreatePod() {
-  const [name, setName] = useState("");
+  // A roadmap phase can suggest a name
+  const [name, setName] = useState(useLocation().state?.name ?? "");
   const [description, setDescription] = useState("");
   const [privacy, setPrivacy] = useState("public");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const userId = localStorage.getItem("userId");
-  const [userRole, setRole] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
 
-  const fetchUserRole = async (userId) => {
+  const create = async (event) => {
+    event.preventDefault();
+    const userId = localStorage.getItem("userId");
+    setSaving(true);
+    setFailed(false);
     try {
-      const res = await axios.get(
-        `${apiGeneral.createPod}/user-role/${userId}`
-      );
-      console.log(res);
-      return res.data.role;
-    } catch (err) {
-      console.error("Error fetching user role:", err);
-      throw err;
-    }
-  };
-
-  const handleSubmit = async () => {
-    setLoading(true);
-    setError("");
-
-    try {
-      console.log(userId);
-      const storedUser = localStorage.getItem("user");
-
-      if (storedUser) {
-        const parsedUser = JSON.parse(storedUser);
-        setRole(parsedUser.role);
-
-        const role = parsedUser.role;
-
-        const res = await axios.post(
-          apiGeneral.createPod,
-          {
-            pod_name: name,
-            pod_description: description,
-            is_public: privacy === "public",
-            created_by: userId,
-            members: [{ user_id: userId, role }],
-            resources: [],
-          },
-          {
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: localStorage.getItem("access_token") || "",
-            },
-          }
-        );
-
-        if (res) {
-          toast.success("Pod created successfully");
-          navigate("/dashboard");
-        }
-      }
-    } catch (err) {
-      console.error("Error creating pod:", err.response?.data || err.message);
-      setError("Failed to create pod. Please try again.");
-    } finally {
-      setLoading(false);
+      const { data } = await axios.post(apiGeneral.createPod, {
+        pod_name: name.trim(),
+        pod_description: description.trim(),
+        is_public: privacy === "public",
+        created_by: userId,
+        members: [{ user_id: userId, role: getStoredUser()?.role || "student" }],
+        resources: [],
+      });
+      toast.success("Your pod is ready. Tap its name to get the invite code.");
+      navigate(`/pod?pod=${data._id}`);
+    } catch (error) {
+      console.error("Error creating pod:", error);
+      setFailed(true);
+      setSaving(false);
     }
   };
 
   return (
-    <div className="max-w-2xl mx-auto mt-10 p-8 bg-white rounded-2xl shadow-lg">
-      <h2 className="text-3xl font-bold text-gray-800 mb-6 text-center">
-        🚀 Create a New Pod
-      </h2>
-
-      <div className="space-y-5">
-        <input
-          type="text"
-          placeholder="Pod Name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className="w-full px-4 py-3 border border-gray-300 rounded-xl text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+    <FormPage
+      title="Create a pod"
+      intro="A pod is a small group that learns together. You’ll get a code to invite people."
+    >
+      <Panel as="form" onSubmit={create} className="space-y-6">
+        <Field label="Pod name">
+          <input
+            className="lp-input"
+            placeholder="For example, Sunday bakers"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            pattern=".*\S.*"
+            title="Please enter a name"
+            required
+          />
+        </Field>
+        <Field label="What is it about?" optional>
+          <textarea
+            rows={3}
+            className="lp-input"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <Choices
+          legend="Who can join?"
+          name="privacy"
+          options={PRIVACY}
+          value={privacy}
+          onChange={setPrivacy}
+          required
         />
-
-        <textarea
-          placeholder="Description"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          rows={4}
-          className="w-full px-4 py-3 border border-gray-300 rounded-xl resize-none text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-        ></textarea>
-
-        <div>
-          <label className="block mb-2 text-sm font-medium text-gray-600">
-            Privacy
-          </label>
-          <select
-            value={privacy}
-            onChange={(e) => setPrivacy(e.target.value)}
-            className="w-full px-4 py-3 border border-gray-300 rounded-xl bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="public">Public</option>
-            <option value="private">Private</option>
-          </select>
-        </div>
-
-        {error && (
-          <div className="text-center text-sm text-red-600 font-medium">
-            {error}
-          </div>
-        )}
-
-        <button
-          onClick={handleSubmit}
-          disabled={loading}
-          className={`w-full py-3 text-white rounded-xl font-semibold transition-all ${
-            loading
-              ? "bg-gray-400 cursor-not-allowed"
-              : "bg-blue-600 hover:bg-blue-700"
-          }`}
-        >
-          {loading ? "Creating..." : "Create Pod"}
+        {failed && <FormError>We couldn’t create your pod. Please try again.</FormError>}
+        <button type="submit" disabled={saving} className="lp-btn lp-btn-main">
+          {saving ? "Creating…" : "Create pod"}
         </button>
-      </div>
-    </div>
+      </Panel>
+    </FormPage>
   );
 }
 

@@ -1,399 +1,247 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { motion } from "framer-motion";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { ArrowDown, ArrowLeft } from "lucide-react";
+import { apiGeneral } from "../../../utils/urls";
+import { domain } from "../../../utils/domain";
+import {
+  percent,
+  phaseShare,
+  plainStep,
+  share,
+  stepName,
+  useUserRoadmaps,
+} from "../../../utils/roadmaps";
+import PodProgress from "../../dashboard/PodProgress";
+import { LoadError, Loading } from "../../dashboard/States";
+import RoadmapPhase from "./RoadmapPhase";
+import "../../ui.css";
+
+const Page = ({ children }) => (
+  // -m-5 cancels the padding of .content so the background fills the page
+  <div className="ui -m-5 app-page bg-[#f5faf7] px-4 pb-28 pt-8 sm:px-8">
+    <div className="mx-auto max-w-6xl">
+      <Link
+        to="/career-path"
+        className="inline-flex min-h-11 items-center gap-2 font-semibold text-[var(--violet)] hover:underline"
+      >
+        <ArrowLeft size={18} aria-hidden="true" /> My roadmaps
+      </Link>
+      <div className="mt-2">{children}</div>
+    </div>
+  </div>
+);
+
+// /roadmap without an id opens the newest one, for example right after creating it
+const NewestRoadmap = ({ userId }) => {
+  const { state } = useLocation();
+  const { roadmaps, failed, load } = useUserRoadmaps(userId);
+
+  if (failed) return <Page><LoadError what="your roadmap" onRetry={load} /></Page>;
+  if (!roadmaps) return <Page><Loading label="Opening your roadmap" className="h-72" /></Page>;
+  if (roadmaps.length === 0) return <Navigate to="/career-path" replace />;
+  return <Navigate to={`/roadmap/${roadmaps[0].id}`} state={state} replace />;
+};
+
+const Tip = ({ title, text }) =>
+  text ? (
+    <div>
+      <h3 className="font-bold">{title}</h3>
+      <p className="mt-1 text-[var(--muted)]">{plainStep(text)}</p>
+    </div>
+  ) : null;
+
+const RoadmapView = ({ id }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [justCreated] = useState(Boolean(location.state?.created));
+  const [roadmap, setRoadmap] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [openPhase, setOpenPhase] = useState(0);
+  const phasesRef = useRef([]); // always the latest ticks, for saving
+  const unsaved = useRef(new Set());
+  const saving = useRef(false);
+
+  // Show the "ready" message once, not again on refresh or when coming back
+  useEffect(() => {
+    if (location.state?.created) navigate(location.pathname, { replace: true, state: null });
+  }, [location, navigate]);
+
+  const load = useCallback(async () => {
+    setFailed(false);
+    try {
+      const { data } = await axios.get(`${apiGeneral.getRoadmapData}/${id}`);
+      const phases = data.roadmap.phases ?? [];
+      phasesRef.current = phases;
+      // Open the phase the person is working on
+      setOpenPhase(Math.max(0, phases.findIndex((phase) => phaseShare(phase) < 1)));
+      setRoadmap({ ...data.roadmap, phases });
+    } catch (error) {
+      console.error("Error fetching roadmap:", error);
+      setFailed(true);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const post = (index) =>
+    axios.post(`${domain}/api/roadmap/progress/${id}`, {
+      phaseIndex: index,
+      completedSteps: phasesRef.current[index].completedSteps ?? [],
+    });
+
+  // Saves one phase at a time, so a slow request can't overwrite a newer one
+  const save = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    let index;
+    try {
+      while (unsaved.current.size) {
+        [index] = unsaved.current;
+        unsaved.current.delete(index);
+        await post(index);
+      }
+      setSaveFailed(false);
+    } catch (error) {
+      console.error("Error saving progress:", error);
+      unsaved.current.add(index);
+      setSaveFailed(true);
+    } finally {
+      saving.current = false;
+    }
+  };
+
+  const toggle = (index, step) => {
+    const phases = phasesRef.current.map((phase, i) => {
+      if (i !== index) return phase;
+      const done = phase.completedSteps ?? [];
+      return {
+        ...phase,
+        completedSteps: done.includes(step) ? done.filter((s) => s !== step) : [...done, step],
+      };
+    });
+    phasesRef.current = phases;
+    setRoadmap((prev) => ({ ...prev, phases }));
+    unsaved.current.add(index);
+    save();
+  };
+
+  if (failed) return <Page><LoadError what="this roadmap" onRetry={load} /></Page>;
+  if (!roadmap) return <Page><Loading label="Opening your roadmap" className="h-72" /></Page>;
+
+  const { phases, additionalResources: more, challengesAndSolutions: hurdle } = roadmap;
+  const total = phases.reduce((sum, phase) => sum + (phase.actionableSteps?.length ?? 0), 0);
+  const done = phases.reduce((sum, phase) => sum + (phase.completedSteps?.length ?? 0), 0);
+  const progress = share(done, total);
+  const current = phases.findIndex((phase) => phaseShare(phase) < 1);
+  const nextStep = phases[current]?.actionableSteps?.find(
+    (_, i) => !phases[current].completedSteps?.includes(i)
+  );
+
+  const goToPhase = () => {
+    const element = document.getElementById(`phase-${current}`);
+    element.open = true;
+    element.scrollIntoView();
+  };
+
+  return (
+    <Page>
+      {justCreated && (
+        <p role="status" className="mb-5 rounded-lg bg-[var(--sun)] px-4 py-3 font-semibold">
+          Your new roadmap is ready. Start with the first step below.
+        </p>
+      )}
+      <div className="grid items-center gap-6 rounded-xl bg-[var(--mint)] p-6 sm:p-8 md:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="min-w-0">
+          <h1 className="text-3xl font-bold leading-tight [overflow-wrap:anywhere] sm:text-4xl">
+            {roadmap.title}
+          </h1>
+          <p className="mt-3 max-w-2xl text-[var(--muted)]">{plainStep(roadmap.overview)}</p>
+          <div className="mt-6 max-w-lg">
+            <div className="flex justify-between gap-3 font-semibold">
+              <span>
+                {done} of {total} steps done
+              </span>
+              <span className="tabular-nums">{percent(progress)}</span>
+            </div>
+            <div className="mt-2 h-3 overflow-hidden rounded-full bg-white">
+              <div
+                className="h-full rounded-full bg-[var(--green)] transition-[width] duration-300"
+                style={{ width: percent(progress) }}
+              />
+            </div>
+          </div>
+          {nextStep ? (
+            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3">
+              <button type="button" onClick={goToPhase} className="lp-btn lp-btn-main">
+                {done === 0 ? "Go to first step" : "Go to next step"}
+                <ArrowDown size={18} aria-hidden="true" />
+              </button>
+              <span className="font-semibold">{stepName(nextStep)}</span>
+            </div>
+          ) : (
+            total > 0 && <p className="mt-6 text-lg font-semibold">You’ve finished every step. Well done!</p>
+          )}
+        </div>
+        <PodProgress phases={phases.map(phaseShare)} className="hidden h-52 w-52 md:block" />
+      </div>
+
+      <div className="mt-6 space-y-4">
+        {phases.map((phase, index) => (
+          <RoadmapPhase
+            key={index}
+            phase={phase}
+            index={index}
+            roadmapId={id}
+            startOpen={index === openPhase}
+            onToggle={toggle}
+          />
+        ))}
+      </div>
+
+      {(more || hurdle) && (
+        <section className="mt-10">
+          <h2 className="text-2xl font-bold">Help along the way</h2>
+          <div className="mt-4 grid gap-x-10 gap-y-6 md:grid-cols-2">
+            <Tip title="Find a mentor" text={more?.mentorship} />
+            <Tip title="Meet other learners" text={more?.communitySupport} />
+            <Tip title="Look for work" text={more?.jobSearchStrategies} />
+            <Tip
+              title="If it gets hard"
+              text={hurdle && [hurdle.challenge, hurdle.solution].filter(Boolean).join(" ")}
+            />
+          </div>
+        </section>
+      )}
+
+      {saveFailed && (
+        <div
+          role="alert"
+          className="fixed bottom-[calc(var(--shell-bottom)+1rem)] left-[calc(var(--shell-left)+1rem)] right-4 z-[980] mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg bg-[#ffe6df] px-4 py-2 shadow-lg"
+        >
+          <p>Your latest ticks aren’t saved.</p>
+          <button
+            type="button"
+            onClick={save}
+            className="min-h-11 shrink-0 cursor-pointer font-semibold underline underline-offset-4"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+    </Page>
+  );
+};
 
 const Roadmap = () => {
   const { id } = useParams();
-  const [roadmapData, setRoadmapData] = useState(null);
-  const [roadmapId, setRoadmapId] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [quizEligibility, setQuizEligibility] = useState({});
-  const navigate = useNavigate();
   const userId = localStorage.getItem("userId");
 
-  // debounce timers per phase
-  const progressTimers = useRef({});
-
-  useEffect(() => {
-    const fetchRoadmap = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-
-        const url = id
-          ? `https://learning-pod-e3wo.onrender.com/api/roadmap/full/${id}`
-          : `https://learning-pod-e3wo.onrender.com/api/roadmap/${userId}`;
-
-        const res = await axios.get(url);
-        const data = res.data;
-
-        let doc = null;
-        if (Array.isArray(data)) {
-          doc = data[0];
-        } else {
-          doc = data;
-        }
-
-        if (!doc) throw new Error("No roadmap returned from API");
-
-        let nestedRoadmap = null;
-        if (doc.roadmap) {
-          nestedRoadmap = doc.roadmap;
-          setRoadmapId(doc._id || null);
-        } else if (doc.phases) {
-          nestedRoadmap = doc;
-          setRoadmapId(null);
-        } else {
-          throw new Error("Unexpected roadmap structure from server");
-        }
-
-        setRoadmapData(nestedRoadmap);
-
-        const eligibility = {};
-        (nestedRoadmap.phases || []).forEach((phase, idx) => {
-          eligibility[idx] =
-            (phase.completedSteps?.length || 0) ===
-            (phase.actionableSteps?.length || 0);
-        });
-        setQuizEligibility(eligibility);
-      } catch (err) {
-        console.error("fetchRoadmap error:", err.response?.data || err.message);
-        setError(
-          err.response?.data?.message || err.message || "Error fetching roadmap"
-        );
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchRoadmap();
-  }, [id, userId]);
-
-  // Save progress to backend: requires roadmapId to exist
-  const saveProgress = async (
-    phaseIndex,
-    completedSteps,
-    quizCompleted = false
-  ) => {
-    if (!roadmapId) {
-      console.warn(
-        "No roadmapId available — cannot save progress. roadmapId:",
-        roadmapId
-      );
-      return;
-    }
-
-    try {
-      await axios.post(
-        `https://learning-pod-e3wo.onrender.com/api/roadmap/progress/${roadmapId}`,
-        { phaseIndex, completedSteps, quizCompleted },
-        { headers: { "Content-Type": "application/json" } }
-      );
-    } catch (err) {
-      console.error("saveProgress error:", err.response?.data || err.message);
-    }
-  };
-
-  const toggleStepCompletion = (phaseIndex, stepIndex) => {
-    if (!roadmapData?.phases) return;
-
-    const newRoadmap = {
-      ...roadmapData,
-      phases: roadmapData.phases.map((p) => ({ ...p })),
-    };
-
-    const phase = newRoadmap.phases[phaseIndex];
-    if (!phase) return;
-
-    phase.completedSteps = Array.isArray(phase.completedSteps)
-      ? [...phase.completedSteps]
-      : [];
-
-    const pos = phase.completedSteps.indexOf(stepIndex);
-    if (pos === -1) phase.completedSteps.push(stepIndex);
-    else phase.completedSteps.splice(pos, 1);
-
-    setRoadmapData(newRoadmap);
-
-    const newEligibility = { ...quizEligibility };
-    newEligibility[phaseIndex] =
-      phase.completedSteps.length === (phase.actionableSteps?.length || 0);
-    setQuizEligibility(newEligibility);
-
-    if (progressTimers.current[phaseIndex])
-      clearTimeout(progressTimers.current[phaseIndex]);
-    progressTimers.current[phaseIndex] = setTimeout(() => {
-      saveProgress(
-        phaseIndex,
-        phase.completedSteps,
-        newEligibility[phaseIndex]
-      );
-    }, 1500);
-  };
-
-  const calculatePhaseProgress = (phase) =>
-    Math.round(
-      ((phase.completedSteps?.length || 0) /
-        (phase.actionableSteps?.length || 1)) *
-        100
-    );
-
-  const calculateOverallProgress = () => {
-    if (!roadmapData?.phases) return 0;
-    let total = 0;
-    let done = 0;
-    roadmapData.phases.forEach((p) => {
-      total += p.actionableSteps?.length || 0;
-      done += p.completedSteps?.length || 0;
-    });
-    return total > 0 ? Math.round((done / total) * 100) : 0;
-  };
-
-  const handleCreatePod = (phaseIndex) => {
-    if (!roadmapData?.phases) return;
-    alert(
-      `Creating learning pod for: ${roadmapData.phases[phaseIndex].phaseName}`
-    );
-  };
-
-  const handleLearnNow = (phaseIndex) => {
-    if (!roadmapData?.phases) return;
-    navigate(`/learn/${phaseIndex}`, {
-      state: {
-        phaseData: roadmapData.phases[phaseIndex],
-        phaseName: roadmapData.phases[phaseIndex].phaseName,
-      },
-    });
-  };
-
-  const handleTakeQuiz = (phaseIndex) => {
-    if (!roadmapData?.phases) return;
-    // Save quizCompleted immediately (if we have roadmapId)
-    const phase = roadmapData.phases[phaseIndex];
-    if (phase) saveProgress(phaseIndex, phase.completedSteps || [], true);
-    navigate(`/quiz/${phaseIndex}`, {
-      state: { phaseData: phase, phaseName: phase?.phaseName },
-    });
-  };
-
-  if (loading)
-    return (
-      <div className="flex justify-center items-center h-screen text-white">
-        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-purple-500"></div>
-      </div>
-    );
-
-  if (error)
-    return (
-      <div className="text-center text-red-500 text-2xl font-semibold p-10">
-        {error}
-      </div>
-    );
-
-  if (!roadmapData)
-    return (
-      <div className="text-center text-gray-400 text-xl">
-        No roadmap data available.
-      </div>
-    );
-
-  // UI uses roadmapData (nested) as before
-  return (
-    <div className="min-h-screen  text-white px-4 py-6 overflow-x-hidden">
-      <motion.div className="max-w-4xl w-full mx-auto">
-        {/* Heading */}
-        <h1
-          className="md:text-5xl text-3xl font-bold mb-4 
-      bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500 
-      bg-clip-text text-transparent"
-        >
-          Your Learning Roadmap
-        </h1>
-
-        <p className="md:text-sm text-xs text-gray-400 mb-6">
-          {roadmapData.overview}
-        </p>
-
-        {/* Overall Progress */}
-        <div className="mb-8 bg-[#111827]/60 p-4 rounded-xl border border-gray-700 backdrop-blur-md shadow-lg">
-          <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
-            <h2 className="text-lg font-semibold">Overall Progress</h2>
-            <span
-              className="bg-gradient-to-r from-purple-500 via-violet-500 to-blue-500 
-          bg-clip-text text-transparent font-semibold"
-            >
-              {calculateOverallProgress()}%
-            </span>
-          </div>
-
-          <div className="w-full bg-gray-800 rounded-full h-4 overflow-hidden">
-            <motion.div
-              className="h-4 bg-gradient-to-r from-purple-500 to-blue-500"
-              initial={{ width: "0%" }}
-              animate={{ width: `${calculateOverallProgress()}%` }}
-              transition={{ duration: 1 }}
-            />
-          </div>
-        </div>
-
-        {/* PHASES */}
-        {roadmapData.phases.map((phase, idx) => (
-          <motion.div
-            key={idx}
-            className="mb-10 p-5 rounded-2xl border border-gray-700 
-        bg-[#111827]/60 backdrop-blur-md shadow-xl"
-          >
-            {/* Phase Header */}
-            <div className="flex flex-wrap items-center justify-between mb-4 gap-3">
-              <h2 className="text-xl font-semibold text-purple-400">
-                {phase.phaseName}
-              </h2>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => handleCreatePod(idx)}
-                  className="px-4 py-1.5 rounded-md text-sm font-medium
-              bg-gradient-to-r from-purple-600 to-purple-700 hover:opacity-80 transition"
-                >
-                  Create Pod
-                </button>
-
-                <button
-                  onClick={() => handleLearnNow(idx)}
-                  className="px-4 py-1.5 rounded-md text-sm font-medium
-              bg-gradient-to-r from-green-600 to-green-700 hover:opacity-80 transition"
-                >
-                  Learn Now
-                </button>
-              </div>
-            </div>
-
-            <p className="text-gray-400 md:text-sm text-xs mb-4">
-              {phase.description}
-            </p>
-
-            {/* Phase Progress */}
-            <div className="mb-5">
-              <div className="flex items-center justify-between mb-2">
-                <h4 className="text-md font-semibold">Phase Progress</h4>
-                <span className="text-teal-400 font-semibold">
-                  {calculatePhaseProgress(phase)}%
-                </span>
-              </div>
-
-              <div className="w-full bg-gray-800 rounded-full h-3 overflow-hidden">
-                <motion.div
-                  className="h-3 bg-gradient-to-r from-teal-500 to-teal-400"
-                  initial={{ width: "0%" }}
-                  animate={{ width: `${calculatePhaseProgress(phase)}%` }}
-                  transition={{ duration: 1 }}
-                />
-              </div>
-            </div>
-
-            {/* Steps */}
-            <h4 className="font-bold mb-2">Actionable Steps:</h4>
-            <ul className="space-y-2">
-              {phase.actionableSteps.map((step, stepIdx) => (
-                <li key={stepIdx} className="flex items-start space-x-2">
-                  <input
-                    type="checkbox"
-                    className="w-5 h-5 accent-purple-500 cursor-pointer"
-                    checked={phase.completedSteps?.includes(stepIdx)}
-                    onChange={() => toggleStepCompletion(idx, stepIdx)}
-                  />
-
-                  <span
-                    className={`text-gray-300 md:text-sm text-xs ${
-                      phase.completedSteps?.includes(stepIdx)
-                        ? "line-through"
-                        : ""
-                    }`}
-                  >
-                    {step}
-                  </span>
-                </li>
-              ))}
-            </ul>
-
-            {/* Quiz */}
-            {quizEligibility[idx] && (
-              <button
-                onClick={() => handleTakeQuiz(idx)}
-                className="w-full mt-5 px-4 py-2 rounded-md font-medium
-            bg-gradient-to-r from-purple-600 to-blue-600 hover:opacity-80 transition"
-              >
-                Take Quiz
-              </button>
-            )}
-
-            <hr className="border-gray-700 my-5" />
-
-            {/* Recommended Courses */}
-            {phase.recommendedCourses && (
-              <>
-                <h4 className="font-bold mb-3">Recommended Courses:</h4>
-                <ul className="space-y-3">
-                  {phase.recommendedCourses.map((course, i) => (
-                    <li
-                      key={i}
-                      className="p-3 rounded-lg border border-gray-700 bg-[#0f172a]"
-                    >
-                      <a
-                        href={course.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-semibold bg-gradient-to-r from-purple-400 to-blue-400 
-                    bg-clip-text text-transparent"
-                      >
-                        {course.title}
-                      </a>
-
-                      <p className="text-gray-400 text-xs mt-1">
-                        {course.platform} | {course.duration} | {course.price}
-                      </p>
-                    </li>
-                  ))}
-                </ul>
-
-                <hr className="border-gray-700 my-5" />
-              </>
-            )}
-
-            {/* Industry Trends */}
-            <h4 className="font-bold">Industry Trends:</h4>
-            <p className="text-gray-300 text-sm mt-2">{phase.industryTrends}</p>
-          </motion.div>
-        ))}
-
-        {/* Additional Resources */}
-        {roadmapData.additionalResources && (
-          <motion.div className="p-5 rounded-2xl border border-gray-700 bg-[#111827]/60 shadow-xl backdrop-blur-md">
-            <h2 className="text-xl font-semibold text-yellow-400">
-              Additional Resources
-            </h2>
-
-            <p className="text-gray-300 text-sm mt-4">
-              <strong className="text-white">Mentorship:</strong>{" "}
-              {roadmapData.additionalResources.mentorship}
-            </p>
-
-            <p className="text-gray-300 text-sm mt-4">
-              <strong className="text-white">Community Support:</strong>{" "}
-              {roadmapData.additionalResources.communitySupport}
-            </p>
-
-            <p className="text-gray-300 text-sm mt-4">
-              <strong className="text-white">Job Search Strategies:</strong>{" "}
-              {roadmapData.additionalResources.jobSearchStrategies}
-            </p>
-          </motion.div>
-        )}
-      </motion.div>
-    </div>
-  );
+  if (!userId) return <Navigate to="/" replace />;
+  return id ? <RoadmapView key={id} id={id} /> : <NewestRoadmap userId={userId} />;
 };
 
 export default Roadmap;
