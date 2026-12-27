@@ -16,9 +16,12 @@ import resourceShareRoutes from "./routes/resource.js";
 import notificationRoute from "./routes/notification.js";
 import learnnowRouter from './routes/learnnowRoute.js'
 import quizRoute from   './routes/quizRoute.js'
+import askRoute from './routes/askRoute.js'
 
 dotenv.config();
 const app = express();
+// Render passes on each visitor's address through one proxy
+app.set("trust proxy", 1);
 
 app.use(cors());
 app.use(express.json());
@@ -40,6 +43,7 @@ app.use("/resource-share", resourceShareRoutes);
 app.use("/notification", notificationRoute);
 app.use("/api/learning-content",learnnowRouter)
 app.use("/api/quiz",quizRoute)
+app.use("/api/ask", askRoute)
 
 const PORT = process.env.PORT || 8000;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
