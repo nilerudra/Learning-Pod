@@ -3,6 +3,7 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import GeneratedRoadmap from "../models/GeneratedRoadmap.js";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
+import { AI_MODEL } from "../utils/aiModel.js";
 
 dotenv.config();
 
@@ -53,7 +54,7 @@ router.get("/:phaseId", async (req, res) => {
 
     // Initialize Google Generative AI
     const genAI = new GoogleGenerativeAI(process.env.GOOGLEAPI_KEY);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const model = genAI.getGenerativeModel({ model: AI_MODEL });
 
     // Construct the prompt for generating a 10-question quiz
     const prompt = `

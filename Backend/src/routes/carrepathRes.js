@@ -1,5 +1,6 @@
 import express from "express";
 import mongoose from "mongoose";
+import { AI_MODEL } from "../utils/aiModel.js";
 import dotenv from "dotenv";
 import GeneratedRoadmap from "../models/GeneratedRoadmap.js";
 
@@ -8,6 +9,19 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import RoadmapForm from "../models/RoadmapForm.js";
 
 const router = express.Router();
+
+// The AI sometimes leaves out details the database requires, so fill in the small ones
+const cleanCourses = (courses) =>
+  (Array.isArray(courses) ? courses : [])
+    .filter((course) => course?.title && course?.link)
+    .map((course) => ({
+      ...course,
+      platform: course.platform || "Online",
+      price: course.price || "Check the course page",
+      duration: course.duration || "Self-paced",
+      mentor: course.mentor || "Not listed",
+      image: course.image || "none",
+    }));
 
 // POST route to save education background and career details
 router.post("/", async (req, res) => {
@@ -18,7 +32,10 @@ router.post("/", async (req, res) => {
     await roadmap.save();
 
     const genAI = new GoogleGenerativeAI(process.env.GOOGLEAPI_KEY);
-    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+    const model = genAI.getGenerativeModel({
+      model: AI_MODEL,
+      generationConfig: { responseMimeType: "application/json" },
+    });
 
     const prompt = `
       You are an AI-based personalized learning path generator. Generate a roadmap based on the provided user data:
@@ -165,7 +182,24 @@ router.post("/", async (req, res) => {
     }
 
     const cleanedJson = jsonMatch[0];
-    const generatedRoadmap = JSON.parse(cleanedJson);
+    const parsed = JSON.parse(cleanedJson);
+    const content = parsed.roadmap ?? parsed;
+
+    const generatedRoadmap = {
+      // From the request, never from the AI, which can copy an id wrongly
+      userId: formData.userId,
+      userName: formData.personalInfo?.fullName || parsed.userName || "Learner",
+      roadmap: {
+        ...content,
+        phases: (content.phases ?? []).map((phase) => ({
+          ...phase,
+          recommendedCourses: cleanCourses(phase.recommendedCourses),
+        })),
+      },
+    };
+    if (!generatedRoadmap.roadmap.phases.length) {
+      throw new Error("The AI response has no phases.");
+    }
 
     const savedRoadmap = new GeneratedRoadmap(generatedRoadmap);
     await savedRoadmap.save();
